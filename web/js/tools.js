@@ -382,14 +382,14 @@ async function viewConnTest(route) {
     unreachable: 'Not connected (no route)', dns: 'Not connected (DNS name not found)', error: 'Error', notool: 'No test tool in pod', noshell: 'No shell in pod', pending: 'Not run' };
   const POLICY_TEXT = { allowed: 'Allowed', blocked: 'Blocked', unknown: 'Unknown', none: 'No policy' };
   function downloadCsv() {
-    const head = ['Target', 'Result', 'Node', 'Node IP', 'Time (ms)', 'Details', 'Resolved IPs', 'Connected IP', 'Network policy', 'Policy details'];
+    const head = ['Node', 'Node IP', 'Target', 'Result', 'Time (ms)', 'Details', 'Resolved IPs', 'Connected IP', 'Network policy', 'Policy details'];
     let rows = [];
     T.sources.forEach((s, si) => T.checks.forEach((c, ci) => {
       const r = T.res.get(rkey(si, ci)) || {}, p = pv(si, ci) || {};
-      rows.push([c.label, RESULT_TEXT[r.state || 'pending'] || r.state, s.node, s.nodeIP || s.hostIP, msText(r),
+      rows.push([s.node, s.nodeIP || s.hostIP, c.label, RESULT_TEXT[r.state || 'pending'] || r.state, msText(r),
         r.detail || '', Array.isArray(r.ips) ? r.ips.join(' ') : '', r.via || '', POLICY_TEXT[p.s] || p.s || '', p.w || '']);
     }));
-    const keep = head.map((_, i) => i < 2 || rows.some(row => String(row[i] ?? '').trim() !== ''));
+    const keep = head.map((_, i) => i < 4 || rows.some(row => String(row[i] ?? '').trim() !== ''));
     rows = [head, ...rows].map(row => row.filter((_, i) => keep[i]));
     const stamp = new Date().toISOString().slice(0, 19).replace(/[-:]/g, '').replace('T', '-');
     downloadText(`connectivity-${shortName(ctx).replace(/[^\w.-]+/g, '_')}-${T.job.ns}-${stamp}.csv`, toCSV(rows), 'text/csv');
