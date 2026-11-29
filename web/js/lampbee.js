@@ -38,7 +38,7 @@ const LampBee = (() => {
   // ---- the floating button and panel
   const fab = document.createElement('button');
   fab.className = 'lb-fab'; fab.id = 'lbFab'; fab.type = 'button'; fab.hidden = true;
-  fab.title = 'Ask LampBee'; fab.setAttribute('aria-label', 'Ask LampBee');
+  fab.title = 'Ask LampBee · drag to move it up or down, double-click to put it back'; fab.setAttribute('aria-label', 'Ask LampBee');
   fab.innerHTML = LB_ICON;
   const panel = document.createElement('section');
   panel.className = 'lb-panel'; panel.id = 'lbPanel'; panel.hidden = true; panel.setAttribute('aria-label', 'LampBee chat');
@@ -52,17 +52,72 @@ const LampBee = (() => {
   document.body.append(fab, panel);
   const msgs = $('#lbMsgs', panel), input = $('#lbIn', panel);
 
-  // keep the button above the terminal and its minimised bar
+  // The bee floats at a fixed spot on the right edge, above everything (the terminal too):
+  // by default just above the terminal's minimised bar, so it never covers it. Drag it up
+  // or down along the edge; the spot is remembered, a double-click puts it back.
+  const POS = 'kl.lampbee.y', DEF = 74, SIZE = 52;
+  let y = DEF; // distance from the bottom of the window, px
+  try { const v = +localStorage.getItem(POS); if (v > 0) y = v; } catch {}
+  const clampY = v => Math.max(12, Math.min(window.innerHeight - SIZE - 60, v));
   const place = () => {
-    const term = $('#term'), min = $('#termMin');
-    let bottom = 18;
-    if (term && !term.hidden) bottom += term.offsetHeight;
-    if (min && !min.hidden) bottom += 48;
-    fab.style.bottom = bottom + 'px';
-    panel.style.bottom = (bottom + 64) + 'px'; // above the button, which stays the toggle
+    y = clampY(y);
+    fab.style.bottom = y + 'px';
+    if (panel.hidden) return;
+    // the chat opens above the bee when it fits, else below it, else beside it (to its left),
+    // always inside the window
+    const h = panel.offsetHeight, vh = window.innerHeight, gap = 10;
+    const clampB = v => Math.max(12, Math.min(vh - h - 60, v));
+    if (y + SIZE + gap + h <= vh - 60) { panel.style.bottom = (y + SIZE + gap) + 'px'; panel.style.right = '20px'; }
+    else if (y - gap - h >= 12) { panel.style.bottom = (y - gap - h) + 'px'; panel.style.right = '20px'; }
+    else { panel.style.bottom = clampB(y + SIZE / 2 - h / 2) + 'px'; panel.style.right = (20 + SIZE + gap) + 'px'; }
   };
-  new MutationObserver(place).observe(document.body, { subtree: true, attributes: true, attributeFilter: ['hidden', 'style'] });
   window.addEventListener('resize', place);
+
+  let drag = null;
+  fab.addEventListener('pointerdown', e => {
+    if (e.button !== 0) return;
+    drag = { startY: e.clientY, y0: y, moved: false };
+    fab.setPointerCapture(e.pointerId);
+  });
+  fab.addEventListener('pointermove', e => {
+    if (!drag) return;
+    const dy = drag.startY - e.clientY;
+    if (!drag.moved && Math.abs(dy) < 5) return; // a click, not a drag
+    drag.moved = true;
+    fab.classList.add('dragging');
+    y = clampY(drag.y0 + dy);
+    place();
+  });
+  const endDrag = () => {
+    if (!drag) return;
+    const moved = drag.moved;
+    drag = null;
+    fab.classList.remove('dragging');
+    if (moved) {
+      try { localStorage.setItem(POS, String(Math.round(y))); } catch {}
+      fab.dataset.justDragged = '1';
+      setTimeout(() => { delete fab.dataset.justDragged; }, 0);
+    }
+  };
+  fab.addEventListener('pointerup', endDrag);
+  fab.addEventListener('pointercancel', endDrag);
+  fab.addEventListener('dblclick', () => { y = DEF; try { localStorage.removeItem(POS); } catch {} place(); });
+  // keyboard: Alt+Up / Alt+Down moves it too
+  fab.addEventListener('keydown', e => {
+    if (!e.altKey || (e.key !== 'ArrowUp' && e.key !== 'ArrowDown')) return;
+    e.preventDefault();
+    y = clampY(y + (e.key === 'ArrowUp' ? 24 : -24));
+    try { localStorage.setItem(POS, String(Math.round(y))); } catch {}
+    place();
+  });
+
+  // a small wiggle every 30 s while the chat is closed (not for reduced motion)
+  const calm = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+  if (!calm) setInterval(() => {
+    if (fab.hidden || !panel.hidden || drag || document.hidden) return;
+    fab.classList.remove('shake'); void fab.offsetWidth; fab.classList.add('shake');
+  }, 30000);
+  fab.addEventListener('animationend', () => fab.classList.remove('shake'));
 
   const ctxNow = () => { const r = parseRoute(); return { cluster: r.ctx || '', namespace: r.ctx ? S.ns || '' : '' }; };
   const showCtx = () => {
@@ -75,7 +130,7 @@ const LampBee = (() => {
     open = v; panel.hidden = !v; fab.classList.toggle('on', v); save();
     if (v) { showCtx(); render(); place(); setTimeout(() => input.focus(), 30); }
   }
-  fab.addEventListener('click', () => setOpen(panel.hidden));
+  fab.addEventListener('click', () => { if (!fab.dataset.justDragged) setOpen(panel.hidden); });
   $('#lbClose', panel).addEventListener('click', () => setOpen(false));
   panel.addEventListener('keydown', e => { if (e.key === 'Escape' && !document.querySelector('dialog[open]')) setOpen(false); });
   $('#lbNew', panel).addEventListener('click', async () => {

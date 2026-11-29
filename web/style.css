@@ -85,7 +85,7 @@ svg { flex: none; }
 .badge { font-size: 12px; padding: 3px 9px; border-radius: 999px; border: 1px solid var(--line-2); color: var(--ink-2); }
 
 /* popover (cluster / namespace pickers, row menus) */
-.pop { position: fixed; z-index: 60; background: var(--panel); border: 1px solid var(--line-2); border-radius: 10px; box-shadow: var(--shadow); padding: 6px; min-width: 220px; max-height: 60vh; overflow: auto; }
+.pop { position: fixed; z-index: 64; background: var(--panel); border: 1px solid var(--line-2); border-radius: 10px; box-shadow: var(--shadow); padding: 6px; min-width: 220px; max-height: 60vh; overflow: auto; }
 .pop input { width: 100%; margin-bottom: 6px; }
 .pop .opt { display: flex; align-items: center; gap: 9px; width: 100%; padding: 7px 10px; border-radius: 7px; background: none; border: 0; text-align: left; cursor: pointer; white-space: nowrap; }
 .pop .opt:hover, .pop .opt.kb { background: var(--hover); }
@@ -877,7 +877,7 @@ body.side-min .side-search { display: none; }
 .term-min .up { color: var(--accent-ink); stroke-width: 2.2; }
 .term-min:hover { border-color: var(--accent); }
 .term-min::before { content: ""; width: 7px; height: 7px; border-radius: 50%; background: var(--good); box-shadow: 0 0 0 3px rgba(12,163,12,.2); order: -1; }
-body:has(.toasts:not(:empty)) .term-min { bottom: 70px; }
+body:has(#termMin:not([hidden])) .toasts { bottom: 66px; } /* the minimised terminal bar stays under the LampBee button; toasts float above it */
 
 /* kubectl console: cluster / namespace above the terminal (always dark, like the terminal) */
 .term-ctxbar { display: flex; align-items: center; gap: 8px; padding: 6px 10px; border-bottom: 1px solid #263345; background: #0e141c; flex: none; }
@@ -971,13 +971,18 @@ textarea.ye-ta::placeholder { color: var(--muted); }
 .kc-edit-msg { font-size: 12.5px; min-height: 1.2em; }
 
 /* ---------- LampBee */
-.lb-fab { position: fixed; right: 20px; bottom: 18px; z-index: 56; width: 52px; height: 52px; border-radius: 50%; border: 1px solid color-mix(in srgb, #f5b301 50%, var(--line-2));
+.lb-fab { position: fixed; right: 20px; bottom: 74px; z-index: 62; touch-action: none; user-select: none; width: 52px; height: 52px; border-radius: 50%; border: 1px solid color-mix(in srgb, #f5b301 50%, var(--line-2));
   background: radial-gradient(circle at 35% 30%, #ffe27a, #f5b301 70%); box-shadow: 0 8px 24px rgba(0,0,0,.35); cursor: pointer; display: grid; place-items: center; padding: 0; transition: transform .15s; }
-.lb-fab:hover { transform: translateY(-2px) scale(1.04); } .lb-fab.on { box-shadow: 0 0 0 3px var(--sel), 0 8px 24px rgba(0,0,0,.35); }
+.lb-fab:hover { transform: translateY(-2px) scale(1.04); }
+.lb-fab.dragging { cursor: grabbing; transform: scale(1.08); transition: none; box-shadow: 0 12px 30px rgba(0,0,0,.45); }
+.lb-fab.shake { animation: lb-shake .9s ease-in-out; }
+@keyframes lb-shake { 0%, 100% { transform: rotate(0); } 15% { transform: rotate(-14deg); } 30% { transform: rotate(12deg); } 45% { transform: rotate(-9deg); }
+  60% { transform: rotate(6deg); } 75% { transform: rotate(-3deg); } }
+@media (prefers-reduced-motion: reduce) { .lb-fab.shake { animation: none; } } .lb-fab.on { box-shadow: 0 0 0 3px var(--sel), 0 8px 24px rgba(0,0,0,.35); }
 .lb-fab svg, .lb-logo svg, .lb-hello svg { width: 32px; height: 32px; }
 .lb-wing { fill: rgba(255,255,255,.85); stroke: #6b4f00; stroke-width: .8; } .lb-body { fill: #ffcf33; stroke: #3d2c00; stroke-width: 1.1; }
 .lb-stripe { stroke: #2b2000; stroke-width: 2.2; stroke-linecap: round; fill: none; } .lb-eye { fill: #2b2000; }
-.lb-panel { position: fixed; right: 20px; bottom: 82px; z-index: 57; width: min(440px, calc(100vw - 24px)); height: min(640px, calc(100vh - 170px)); display: flex; flex-direction: column;
+.lb-panel { position: fixed; right: 20px; bottom: 136px; z-index: 61; width: min(440px, calc(100vw - 24px)); height: min(640px, calc(100vh - 170px)); display: flex; flex-direction: column;
   background: var(--panel); border: 1px solid var(--line-2); border-radius: 16px; box-shadow: var(--shadow); overflow: hidden; }
 html.glass .lb-panel { background: color-mix(in srgb, var(--panel) 92%, transparent); backdrop-filter: blur(16px); }
 .lb-head { display: flex; align-items: center; gap: 10px; padding: 10px 10px 10px 14px; border-bottom: 1px solid var(--line); }
