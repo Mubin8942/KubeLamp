@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/cookiejar"
@@ -345,6 +346,36 @@ func TestAuthFlow(t *testing.T) {
 	bobPath := bk["sources"].([]any)[0].(map[string]any)["path"].(string)
 	if !strings.HasPrefix(bobPath, filepath.Join(us.dir, "users")) || strings.Contains(filepath.Base(bobPath), "..") {
 		t.Errorf("upload name escaped the user folder: %s", bobPath)
+	}
+
+	// editing an uploaded kubeconfig: only your own uploads, checked like an upload, then reloaded
+	if code, m := bob.do("GET", "/api/kubeconfig/file?path="+url.QueryEscape(bobPath), nil); code != 200 || !strings.Contains(m["yaml"].(string), "name: CTX") {
+		t.Errorf("bob reads his kubeconfig: %d %v", code, m)
+	}
+	if code, _ := admin.do("GET", "/api/kubeconfig/file?path="+url.QueryEscape(bobPath), nil); code != 404 {
+		t.Error("admin read bob's kubeconfig")
+	}
+	if code, _ := bob.do("GET", "/api/kubeconfig/file?path="+url.QueryEscape(filepath.Join(us.dir, "users.json")), nil); code != 404 {
+		t.Error("bob read a server file")
+	}
+	if code, _ := bob.do("PUT", "/api/kubeconfig/file", map[string]string{"path": bobPath, "yaml": evil}); code != 400 {
+		t.Error("edit accepted exec sh")
+	}
+	if code, m := bob.do("PUT", "/api/kubeconfig/file", map[string]string{"path": bobPath, "yaml": "contexts: [\n  name: x"}); code != 400 || !strings.Contains(fmt.Sprint(m["error"]), "line") {
+		t.Errorf("broken YAML refused with its line: %d %v", code, m)
+	}
+	if b, _ := os.ReadFile(bobPath); !strings.Contains(string(b), "name: CTX") {
+		t.Error("a refused edit must leave the file as it was")
+	}
+	if code, m := bob.do("PUT", "/api/kubeconfig/file", map[string]string{"path": bobPath, "yaml": strings.ReplaceAll(testKubeconfig, "CTX", "RENAMED")}); code != 200 {
+		t.Fatalf("edit: %d %v", code, m)
+	}
+	_, bk = bob.do("GET", "/api/kubeconfig", nil)
+	if ctxs := bk["sources"].([]any)[0].(map[string]any)["contexts"].([]any); len(ctxs) != 1 || ctxs[0] != "RENAMED" {
+		t.Errorf("clusters reloaded from the edit: %v", ctxs)
+	}
+	if fi, _ := os.Stat(bobPath); fi == nil || fi.Mode().Perm() != 0o600 {
+		t.Error("edited file keeps mode 600")
 	}
 
 	// admin resets bob's password: bob is signed out and must change it again

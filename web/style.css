@@ -21,6 +21,8 @@
   --sans: "Plex", system-ui, -apple-system, "Segoe UI", sans-serif;
   --mono: "Plex Mono", ui-monospace, "SFMono-Regular", Consolas, monospace;
   --top: 52px;
+  /* YAML colours */
+  --y-key: #7cb3ff; --y-str: #a5d6a7; --y-num: #f2a66b; --y-bool: #d7a6ff; --y-com: #6e7d90; --y-anchor: #4fd1c5; --y-doc: #ff8fa3;
 }
 :root[data-theme="light"] {
   color-scheme: light;
@@ -32,6 +34,7 @@
   --s1: #2a78d6; --s2: #eb6834; --s3: #1baf7a; --s4: #eda100; --s5: #e87ba4; --s6: #008300; --s7: #6250d6; --s8: #e34948;
   --track: #d3e3fb;
   --shadow: 0 18px 48px rgba(23,35,55,.16);
+  --y-key: #1d4fc4; --y-str: #1f7a35; --y-num: #b5520e; --y-bool: #7b3fc4; --y-com: #7f8a99; --y-anchor: #0e7c74; --y-doc: #c2185b;
 }
 * { box-sizing: border-box; }
 [hidden] { display: none !important; }
@@ -945,3 +948,24 @@ label.ck input { accent-color: var(--accent); }
 .ct-f .seg { align-self: flex-start; }
 .al-wsse { padding: 12px; border: 1px dashed var(--line-2); border-radius: 10px; }
 .al-wsse[hidden] { display: none; }
+
+/* ---------- YAML editor (yamled.js) */
+.ye { --ye-rows: 16; display: grid; grid-template-columns: auto 1fr; border: 1px solid var(--line-2); border-radius: 10px; overflow: hidden; background: var(--bg);
+  height: calc(var(--ye-rows) * 20px + 22px); min-height: 140px; resize: vertical; }
+.ye:focus-within { border-color: var(--accent); box-shadow: 0 0 0 3px var(--sel); }
+.ye.bad { border-color: var(--critical); }
+.ye-gut { padding: 10px 8px 10px 12px; text-align: right; color: var(--muted); font: 12.5px/20px var(--mono); user-select: none; overflow: hidden; background: var(--panel); border-right: 1px solid var(--line); white-space: pre; min-width: 38px; }
+.ye-gut b { color: #fff; background: var(--critical); border-radius: 3px; padding: 0 3px; font-weight: 600; }
+.ye-main { position: relative; min-width: 0; }
+.ye-hl, textarea.ye-ta { position: absolute; inset: 0; margin: 0; padding: 10px 14px; border: 0; font: 12.5px/20px var(--mono); letter-spacing: normal; white-space: pre; tab-size: 2; word-wrap: normal; }
+.ye-hl { overflow: hidden; color: var(--ink); pointer-events: none; background: transparent; }
+textarea.ye-ta { width: 100%; height: 100%; color: transparent; caret-color: var(--ink); background: transparent !important; resize: none; overflow: auto; border-radius: 0; box-shadow: none !important; z-index: 1; }
+textarea.ye-ta::selection { background: color-mix(in srgb, var(--accent) 38%, transparent); color: transparent; }
+textarea.ye-ta::placeholder { color: var(--muted); }
+.ye.ro .ye-hl { opacity: .92; }
+.y-key { color: var(--y-key); } .y-str { color: var(--y-str); } .y-num { color: var(--y-num); } .y-bool, .y-null { color: var(--y-bool); }
+.y-com { color: var(--y-com); font-style: italic; } .y-anchor, .y-tag { color: var(--y-anchor); } .y-doc { color: var(--y-doc); } .y-punc { color: var(--muted); } .y-flow { color: var(--ink-2); }
+.editor-ye { height: calc(100vh - 290px); min-height: 320px; }
+.kc-src-acts { display: flex; flex-direction: column; gap: 6px; align-items: stretch; }
+.dlg.wide:has(.kc-edit) { width: min(860px, calc(100vw - 40px)); }
+.kc-edit-msg { font-size: 12.5px; min-height: 1.2em; }

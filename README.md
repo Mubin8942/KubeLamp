@@ -174,7 +174,8 @@ Choosing a namespace in the top namespace picker opens its overview.
 **Users and sign-in:**
 - **First start:** KubeLamp creates one admin, `admin` / `admin` by default, or `KUBELAMP_ADMIN_USER` / `KUBELAMP_ADMIN_PASSWORD`. The default password must be changed at the first sign-in. Once `users.json` exists, these variables are ignored.
 - **Adding users:** the admin adds users in *Settings → Users* with a temporary password. Each user must choose their own password at first sign-in, and again after an admin resets it. Admins can also change roles and delete users.
-- **Private clusters:** every user uploads their own kubeconfigs and sees only their own clusters. Kubeconfigs are stored in `<data>/users/<id>/`, readable only by the KubeLamp process.
+- **Private clusters:** every user uploads their own kubeconfigs and sees only their own clusters. Kubeconfigs are stored in `<data>/users/<id>/`, readable only by the KubeLamp process. An uploaded or pasted kubeconfig can be edited in place (*Kubeconfigs → Edit*): the change is checked like an upload, then the clusters reload.
+- **YAML editor:** object YAML, the probe DaemonSet and kubeconfigs are edited with syntax colouring, line numbers, Tab / Shift+Tab to indent, Enter that keeps the indentation, and Ctrl+S to save; a YAML error marks its line.
 - **Admin-only:** managing users, loading kubeconfig files from the server's disk, the in-cluster connection, the local shell, and *Stop server*.
 - **Password storage:** `<data>/users.json` (mode 600) holds only salted PBKDF2-SHA256 hashes (600,000 rounds), never the passwords.
 - **Sessions:** an HttpOnly, SameSite=Strict cookie (Secure over HTTPS) that ends after 12 h idle or 7 days, on sign-out, or when the password changes. Sessions are kept in `<data>/sessions.json` (mode 600, only SHA-256 hashes of the session IDs), so restarting KubeLamp or its pod doesn't sign anyone out.

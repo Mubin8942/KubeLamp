@@ -69,8 +69,12 @@ async function openProbeYaml() {
       ${edit ? 'Change the image here if your nodes pull from an internal registry.' : 'Only admins can change it.'}${d.default ? '' : ' <b>Changed by an admin.</b>'}</p>
       <textarea id="pdsYaml" class="pds-yaml" rows="22" wrap="off" spellcheck="false" ${edit ? '' : 'readonly'}>${esc(d.yaml)}</textarea>`,
     actions: edit ? [{ label: 'Cancel', value: null }, ...(d.default ? [] : [{ label: 'Reset to default', kind: 'danger', value: 'reset' }]),
-      { label: 'Save', kind: 'primary', submit: true, run: async dlg => { await send('PUT', 'tools/probe-template', { yaml: $('#pdsYaml', dlg).value }); return 'saved'; } }]
+      { label: 'Save', kind: 'primary', submit: true, run: async dlg => {
+        try { await send('PUT', 'tools/probe-template', { yaml: $('#pdsYaml', dlg).value }); } catch (e) { $('#pdsYaml', dlg)._ye.markError(e.message); throw e; }
+        return 'saved';
+      } }]
       : [{ label: 'Close', kind: 'primary', value: null, submit: true }],
+    init: dlg => yamlEditor($('#pdsYaml', dlg), { onSave: () => $('.actions .primary', dlg)?.click() }),
   });
   if (res === 'reset') { try { await send('PUT', 'tools/probe-template', { yaml: '' }); toast('Probe DaemonSet reset to the default'); } catch (e) { toast(e.message, 'err'); } }
   else if (res === 'saved') toast('Probe DaemonSet saved');

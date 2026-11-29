@@ -33,6 +33,7 @@ function kcAddForm(box, kc, onDone) {
     <p class="muted kc-hint">Your kubeconfigs are stored on the KubeLamp server in your own folder: other users can't see or use them. ${kc.local && kc.admin ? ''
       : 'They must embed certificates (<code>*-data</code> fields) and may only log in with known plugins (aws, kubelogin, gke-gcloud-auth-plugin…).'}</p>`;
   const msg = (t, kind = '') => { const m = $('#kcMsg', box); m.className = 'kc-msg ' + kind; m.innerHTML = t; };
+  const pasteEd = yamlEditor($('#kcYaml', box), { onSave: () => $('#kcPasteGo', box).click() });
   $$('.kc-tabs button', box).forEach(b => b.addEventListener('click', () => {
     $$('.kc-tabs button', box).forEach(x => x.classList.toggle('on', x === b));
     $$('.kc-pane', box).forEach(p => { p.hidden = p.dataset.p !== b.dataset.t; });
@@ -61,8 +62,8 @@ function kcAddForm(box, kc, onDone) {
   $('#kcPasteGo', box).addEventListener('click', async () => {
     const yaml = $('#kcYaml', box).value;
     if (!yaml.trim()) return msg('Paste the contents of a kubeconfig first.', 'err');
-    try { msg('✓ ' + await upload($('#kcName', box).value.trim() || 'pasted', yaml), 'ok'); $('#kcYaml', box).value = ''; onDone(true); }
-    catch (e) { msg('✕ ' + esc(e.message), 'err'); }
+    try { msg('✓ ' + await upload($('#kcName', box).value.trim() || 'pasted', yaml), 'ok'); pasteEd.value = ''; onDone(true); }
+    catch (e) { msg('✕ ' + esc(e.message), 'err'); pasteEd.markError(e.message); }
   });
   const goPath = async () => {
     const path = $('#kcPath', box).value.trim();
@@ -86,6 +87,26 @@ function viewConnect(kc) {
   kcAddForm($('#kcAdd'), kc, () => setTimeout(() => navigate(), 600));
 }
 
+// Edit an uploaded kubeconfig in the YAML editor; saved only if it checks out and loads
+async function editKubeconfig(src) {
+  let text;
+  try { text = (await api('kubeconfig/file?path=' + enc(src.path))).yaml; } catch (e) { toast(e.message, 'err'); return false; }
+  const res = await modal({
+    title: `Edit kubeconfig: ${src.name}`, wide: true,
+    body: `<div class="kc-edit"><p>Changes are checked like an upload (embedded certificates, known login plugins only), then the clusters reload. Ctrl+S saves.</p>
+      <textarea id="kcEdText" rows="24">${esc(text)}</textarea></div>`,
+    actions: [{ label: 'Cancel', value: null }, { label: 'Save', kind: 'primary', submit: true, run: async dlg => {
+      const ta = $('#kcEdText', dlg);
+      if (ta.value === text) return 'same';
+      try { return await send('PUT', 'kubeconfig/file', { path: src.path, yaml: ta.value }); }
+      catch (e) { ta._ye.markError(e.message); throw e; }
+    } }],
+    init: dlg => yamlEditor($('#kcEdText', dlg), { onSave: () => $('.actions .primary', dlg)?.click() }),
+  });
+  if (res && res !== 'same') { toast(`Saved ${src.name}: ${res.contexts} context${res.contexts === 1 ? '' : 's'}`); return true; }
+  return false;
+}
+
 // All clusters → Kubeconfigs: what is loaded, remove, add more
 async function openKubeconfigs() {
   let changed = false;
@@ -100,12 +121,16 @@ async function openKubeconfigs() {
             ${KC_ICON.file}<div class="kc-src-main"><b title="${esc(s.path)}">${esc(s.name)}</b>
             <span class="muted">${s.uploaded ? 'uploaded' : esc(s.path)}${s.error ? ` · <span class="crit-t">${esc(s.error)}</span>` : ''}</span>
             <div class="chips">${s.contexts.map(c => `<span class="chip">${esc(c)}</span>`).join('') || '<span class="muted">no contexts</span>'}</div></div>
-            <button type="button" class="btn sm danger" data-rm="${i}">Remove</button></div>`).join('')
+            <div class="kc-src-acts"><button type="button" class="btn sm danger" data-rm="${i}">Remove</button>
+            ${s.uploaded ? `<button type="button" class="btn sm" data-ed="${i}">${ICON.edit}Edit</button>` : ''}</div></div>`).join('')
           : `<p class="muted">No kubeconfig loaded${kc.inCluster ? ' — only the in-cluster connection is used' : ''}.</p>`;
         $$('[data-rm]', d).forEach(b => b.addEventListener('click', async () => {
           const s = kc.sources[+b.dataset.rm];
           if (!confirm(`Remove “${s.name}”? Its clusters disappear from KubeLamp${s.uploaded ? ' and the stored copy is deleted' : ' (the file itself is not touched)'}.`)) return;
           try { await send('DELETE', 'kubeconfig?path=' + enc(s.path)); changed = true; list(); } catch (e) { toast(e.message, 'err'); }
+        }));
+        $$('[data-ed]', d).forEach(b => b.addEventListener('click', async () => {
+          if (await editKubeconfig(kc.sources[+b.dataset.ed])) { changed = true; list(); }
         }));
         return kc;
       };

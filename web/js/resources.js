@@ -447,29 +447,24 @@ function renderYaml(yaml, editable, ref) {
       ${editable ? `<button class="btn primary" id="yApply">Apply changes</button><button class="btn" id="yReset">Reset</button>` : `<span class="muted">${ro() ? 'Read-only mode — editing is disabled.' : "Your user can't update this resource."}</span>`}
       <span class="grow"></span><span class="muted" id="yState"></span>
       <button class="btn ghost" id="yCopy">${ICON.copy}Copy</button></div>
-    <div class="editor"><div class="gutter" id="yGut"></div><textarea id="yText" spellcheck="false" autocapitalize="off" autocomplete="off" ${editable ? '' : 'readonly'}></textarea></div>`;
-  const ta = $('#yText'), gut = $('#yGut');
+    <textarea id="yText" ${editable ? '' : 'readonly'}></textarea>`;
+  const ta = $('#yText');
   ta.value = yaml;
-  const lines = () => { gut.textContent = Array.from({ length: ta.value.split('\n').length }, (_, i) => i + 1).join('\n'); };
   const dirty = () => { $('#yState').textContent = ta.value !== yaml ? 'Unsaved changes' : ''; };
-  lines();
-  ta.addEventListener('input', () => { lines(); dirty(); });
-  ta.addEventListener('scroll', () => { gut.scrollTop = ta.scrollTop; });
-  ta.addEventListener('keydown', e => {
-    if (e.key === 'Tab') { e.preventDefault(); document.execCommand('insertText', false, '  '); }
-    if ((e.metaKey || e.ctrlKey) && e.key === 's') { e.preventDefault(); $('#yApply')?.click(); }
-  });
+  const ed = yamlEditor(ta, { onSave: () => $('#yApply')?.click(), onChange: dirty });
+  ed.wrap.classList.add('editor-ye');
   $('#yCopy').onclick = () => navigator.clipboard.writeText(ta.value).then(() => toast('YAML copied'));
   if (!editable) return;
-  $('#yReset').onclick = () => { ta.value = yaml; lines(); dirty(); };
+  $('#yReset').onclick = () => { ed.value = yaml; dirty(); };
   $('#yApply').onclick = async () => {
     const b = $('#yApply'); b.disabled = true; b.textContent = 'Applying…';
     try {
       const r = await send('PUT', 'object', { ...ref, yaml: ta.value });
-      yaml = r.yaml; ta.value = yaml; lines(); dirty();
+      yaml = r.yaml; ed.value = yaml; dirty();
       toast(`Applied changes to ${ref.name}`);
     } catch (e) {
       toast(e.message, 'err');
+      ed.markError(e.message);
       $('#yState').textContent = 'Not applied';
     } finally { b.disabled = false; b.textContent = 'Apply changes'; }
   };

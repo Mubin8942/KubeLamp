@@ -232,6 +232,64 @@ func (s *Server) kubeconfigRoutes(mux *http.ServeMux) {
 		writeJSON(w, 200, map[string]any{"ok": true})
 	})
 
+	// an uploaded kubeconfig's text, to edit it (only your own uploads, never server files)
+	mux.HandleFunc("GET /api/kubeconfig/file", func(w http.ResponseWriter, r *http.Request) {
+		p := r.URL.Query().Get("path")
+		if !contains(s.currentPaths(r), p) || !s.isUploaded(r, p) {
+			writeErr(w, 404, errors.New("only kubeconfigs you uploaded or pasted can be edited here"))
+			return
+		}
+		b, err := os.ReadFile(p)
+		if err != nil {
+			writeErr(w, 500, err)
+			return
+		}
+		writeJSON(w, 200, map[string]string{"yaml": string(b)})
+	})
+
+	// save an edited kubeconfig: same checks as an upload, then the clusters reload
+	mux.HandleFunc("PUT /api/kubeconfig/file", func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			Path string `json:"path"`
+			YAML string `json:"yaml"`
+		}
+		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxKubeconfigSize)).Decode(&req); err != nil {
+			writeErr(w, 400, errors.New("kubeconfig is too large or unreadable"))
+			return
+		}
+		if !contains(s.currentPaths(r), req.Path) || !s.isUploaded(r, req.Path) {
+			writeErr(w, 404, errors.New("only kubeconfigs you uploaded or pasted can be edited here"))
+			return
+		}
+		if strings.TrimSpace(req.YAML) == "" {
+			writeErr(w, 400, errors.New("the kubeconfig is empty: use Remove to drop it"))
+			return
+		}
+		f, err := checkUploadedKubeconfig([]byte(req.YAML), s.localOnly && s.isAdmin(r))
+		if err != nil {
+			writeErr(w, 400, err)
+			return
+		}
+		// write next to it, check that it loads, then replace the old file in one step
+		tmp := req.Path + ".edit"
+		if err := os.WriteFile(tmp, []byte(req.YAML), 0o600); err != nil {
+			writeErr(w, 500, err)
+			return
+		}
+		if _, err := loadKubeconfig([]string{tmp}); err != nil {
+			os.Remove(tmp)
+			writeErr(w, 400, err)
+			return
+		}
+		if err := os.Rename(tmp, req.Path); err != nil {
+			os.Remove(tmp)
+			writeErr(w, 500, err)
+			return
+		}
+		s.setKubeconfigs(r, s.currentPaths(r)) // reload the clusters from the new text
+		writeJSON(w, 200, map[string]any{"ok": true, "contexts": len(f.Contexts)})
+	})
+
 	// stop using one kubeconfig; uploaded copies are deleted
 	mux.HandleFunc("DELETE /api/kubeconfig", func(w http.ResponseWriter, r *http.Request) {
 		p := r.URL.Query().Get("path")
