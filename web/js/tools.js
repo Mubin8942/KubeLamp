@@ -226,7 +226,7 @@ async function viewConnTest(route) {
     const pol = p && (p.s === 'blocked' || p.s === 'unknown') ? `<i class="ct-pol ${p.s}"></i>` : '';
     if (!r) return `<button class="ct-cell pending" data-s="${si}" data-c="${ci}" title="Waiting…"><span class="spin"></span>${pol}</button>`;
     const m = CT_STATES[r.state] || CT_STATES.error;
-    return `<button class="ct-cell ${m.cls}" data-s="${si}" data-c="${ci}" title="${esc(m.label + (r.http ? ' · HTTP ' + r.http : '') + (r.ms ? ' · ' + r.ms + ' ms' : ''))}">${m.sym}${pol}</button>`;
+    return `<button class="ct-cell ${m.cls}" data-s="${si}" data-c="${ci}" title="${esc(m.label + (r.http ? ' · HTTP ' + r.http : '') + (r.state && r.state !== 'pending' && r.ms != null ? ' · ' + msText(r) + ' ms' : ''))}">${m.sym}${pol}</button>`;
   };
   const countsFor = (pairs) => {
     const c = {};
@@ -346,7 +346,7 @@ async function viewConnTest(route) {
         ${row('Resolved to', r && Array.isArray(r.ips) ? (r.ips.length ? `<span class="mono">${esc(r.ips.join(', '))}</span> <span class="muted">(inside this pod)</span>` : 'no address (the name did not resolve inside this pod)') : '')}
         ${row('Connected to', r && r.via ? `<span class="mono">${esc(r.via)}</span>` : '')}
         ${row('Details', r && r.detail ? `<span class="mono">${esc(r.detail)}</span>` : '')}
-        ${row('Tool', r && r.tool ? esc(r.tool) + (r.ms ? ` · ${r.ms} ms` : '') : '')}
+        ${row('Tool', r && r.tool ? esc(r.tool) + (r.ms != null ? ` · ${msText(r)} ms` : '') : '')}
         ${row('HTTP status', r && r.http ? r.http : '')}
         ${row('From pod', `<span class="mono">${esc(s.pod)}</span>${s.container ? ' · ' + esc(s.container) : ''}`)}
         ${row('Node', esc(s.node))}${row('Pod IP', `<span class="mono">${esc(s.podIP)}</span>`)}${s.nodeIP ? row('Node IP', `<span class="mono">${esc(s.nodeIP)}</span>`) : ''}${row('Internal IP', `<span class="mono">${esc(s.hostIP)}</span>`)}
@@ -371,20 +371,27 @@ async function viewConnTest(route) {
       (dst.length ? `\n\nSource node IPs: ${srcs.join(', ')}\nDestination IP:port: ${dst.join(', ')}` : '');
     try { await navigator.clipboard.writeText(txt); toast('Copied ' + lines.length + ' line' + (lines.length === 1 ? '' : 's')); } catch { toast('Could not copy: select the text from the CSV instead', 'err'); }
   }
-  // CSV for spreadsheets and firewall tickets: one row per node × target
-  const RESULT_TEXT = { open: 'Open', refused: 'Refused (reached, port closed)', tls: 'Open (TLS error)', timeout: 'Timeout (blocked or no answer)',
-    unreachable: 'Unreachable (no route)', dns: 'DNS: name not found', error: 'Error', notool: 'No test tool in pod', noshell: 'No shell in pod', pending: 'Not run' };
+  // CSV for spreadsheets and firewall tickets: one row per node × target, in plain words.
+  // Columns with nothing in them are left out (Resolved IPs and Connected IP only matter
+  // for host names, network policy only when it was checked).
+  const RESULT_TEXT = { open: 'Connected', tls: 'Connected (TLS error)', refused: 'Not connected (port closed)', timeout: 'Not connected (timeout)',
+    unreachable: 'Not connected (no route)', dns: 'Not connected (DNS name not found)', error: 'Error', notool: 'No test tool in pod', noshell: 'No shell in pod', pending: 'Not run' };
   const POLICY_TEXT = { allowed: 'Allowed', blocked: 'Blocked', unknown: 'Unknown', none: 'No policy' };
   function downloadCsv() {
-    const rows = [['Target', 'Result', 'Node', 'Node IP', 'Time (ms)', 'Details', 'Resolved IPs', 'Connected IP', 'Network policy', 'Policy details']];
+    const head = ['Target', 'Result', 'Node', 'Node IP', 'Time (ms)', 'Details', 'Resolved IPs', 'Connected IP', 'Network policy', 'Policy details'];
+    let rows = [];
     T.sources.forEach((s, si) => T.checks.forEach((c, ci) => {
       const r = T.res.get(rkey(si, ci)) || {}, p = pv(si, ci) || {};
-      rows.push([c.label, RESULT_TEXT[r.state || 'pending'] || r.state, s.node, s.nodeIP || s.hostIP, r.ms ?? '',
+      rows.push([c.label, RESULT_TEXT[r.state || 'pending'] || r.state, s.node, s.nodeIP || s.hostIP, msText(r),
         r.detail || '', Array.isArray(r.ips) ? r.ips.join(' ') : '', r.via || '', POLICY_TEXT[p.s] || p.s || '', p.w || '']);
     }));
+    const keep = head.map((_, i) => i < 2 || rows.some(row => String(row[i] ?? '').trim() !== ''));
+    rows = [head, ...rows].map(row => row.filter((_, i) => keep[i]));
     const stamp = new Date().toISOString().slice(0, 19).replace(/[-:]/g, '').replace('T', '-');
     downloadText(`connectivity-${shortName(ctx).replace(/[^\w.-]+/g, '_')}-${T.job.ns}-${stamp}.csv`, toCSV(rows), 'text/csv');
   }
+  // the probe's clock ticks in 10 ms in most images: a faster answer shows as "<10"
+  function msText(r) { return r.ms == null || !r.state || r.state === 'pending' ? '' : r.ms > 0 ? String(r.ms) : '<10'; }
   function rerunFailed() {
     const bad = [];
     T.sources.forEach((s, si) => T.checks.forEach((c, ci) => { const r = T.res.get(rkey(si, ci)); if (r && ['timeout', 'unreachable', 'dns', 'error'].includes(r.state)) bad.push({ s, c }); }));

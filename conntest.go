@@ -312,7 +312,15 @@ if have timeout; then
 fi
 NCO=
 if have nc && nc -h 2>&1 | grep -q -- -z; then NCO="-zv"; fi
-now(){ s=$(date +%s%N 2>/dev/null); case $s in *N|'') echo $(( $(date +%s)*1000 ));; *) echo $(( s/1000000 ));; esac; }
+now(){
+  s=$(date +%s%N 2>/dev/null)
+  case $s in ''|*[!0-9]*) ;; *) if [ ${#s} -ge 16 ]; then echo $(( s/1000000 )); return; fi;; esac
+  if [ -r /proc/uptime ]; then
+    read u _ < /proc/uptime; u=${u%%.*}${u#*.}; u=${u#"${u%%[!0]*}"}
+    echo $(( ${u:-0}*10 )); return
+  fi
+  echo $(( $(date +%s)*1000 ))
+}
 probe(){
   t0=$(now); tool=none; rc=0; out=
   if [ "$2" = http ] && have curl; then tool=curl; out=$($TO curl -sS -o /dev/null -w '%{http_code} %{time_connect} %{remote_ip}' --connect-timeout "$T" -m $((T*2)) "$5" 2>&1); rc=$?
