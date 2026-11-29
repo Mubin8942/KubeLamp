@@ -119,6 +119,11 @@ func main() {
 		srv.alerts = ae
 		go ae.run()
 	}
+	if ag, err := newAgent(srv, dataDir); err != nil {
+		log.Printf("LampBee is off: %v", err)
+	} else {
+		srv.agent = ag
+	}
 	srv.quit = func() {
 		log.Println("quit requested from the UI")
 		time.Sleep(200 * time.Millisecond)

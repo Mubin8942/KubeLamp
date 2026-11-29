@@ -1,8 +1,9 @@
 'use strict';
 /* Tools menu (top bar) and the tools it opens. Add a tool by appending to TOOLS. */
 
-const TOOL_GROUPS = ['Monitoring', 'Networking', 'Files'];
+const TOOL_GROUPS = ['Monitoring', 'Networking', 'Files', 'AI'];
 const TOOLS = [
+  { id: 'lampbee', group: 'AI', name: 'Configure LampBee', adminOnly: true, desc: 'Turn the LampBee assistant on or off for everyone, and set its AI provider, API key, model and limits.', view: viewLampBeeConfig },
   { id: 'alerts', group: 'Monitoring', name: 'Alerting', desc: 'SMS and email alerts for crashing pods, unavailable workloads, failed jobs, high CPU or memory, nodes, volumes and more.', view: viewAlerts },
   { id: 'conntest', group: 'Networking', name: 'Pod Connectivity Inspector', desc: 'Test TCP/HTTP reach from pods to IPs, ports and domains, and check network policies.', needsExec: true, view: viewConnTest },
   { id: 'dns', group: 'Networking', name: 'DNS Checker', desc: 'Resolve names from inside pods and compare the IPs each pod gets, with the pod\'s DNS settings.', needsExec: true, view: viewDnsCheck },
@@ -19,7 +20,9 @@ $('#toolsBtn').addEventListener('click', () => {
   const items = [];
   for (const g of TOOL_GROUPS) {
     items.push({ head: g });
-    for (const t of TOOLS.filter(x => x.group === g)) {
+    const list = TOOLS.filter(x => x.group === g && (!x.adminOnly || (S.info && S.info.admin)));
+    if (!list.length) { items.pop(); continue; }
+    for (const t of list) {
       const off = t.needsExec && S.info && S.info.readOnly;
       items.push({
         label: t.name, sub: off ? 'read-only' : '', on: route.section === 'tools' && route.args[0] === t.id,
@@ -33,9 +36,10 @@ $('#toolsBtn').addEventListener('click', () => {
 
 async function viewTools(route) {
   const t = TOOLS.find(x => x.id === route.args[0]);
+  if (t && t.adminOnly && !(S.info && S.info.admin)) { main.innerHTML = `<div class="empty-state"><h2>${esc(t.name)}</h2><p>Only admins can open this.</p></div>`; return; }
   if (t) return t.view(route);
   main.innerHTML = `<div class="page-head"><div><h1>Tools</h1></div></div>` + TOOL_GROUPS.map(g => `<div class="tools-group">${esc(g)}</div>
-    <div class="tools-grid">${TOOLS.filter(x => x.group === g).map(x => `<a class="card tool-card" href="${toolsHref(route.ctx, x.id)}"><h3>${esc(x.name)}</h3><div class="cap">${esc(x.desc)}</div></a>`).join('')}</div>`).join('');
+    <div class="tools-grid">${TOOLS.filter(x => x.group === g && (!x.adminOnly || (S.info && S.info.admin))).map(x => `<a class="card tool-card" href="${toolsHref(route.ctx, x.id)}"><h3>${esc(x.name)}</h3><div class="cap">${esc(x.desc)}</div></a>`).join('')}</div>`).join('');
 }
 
 // ------------------------------------------------------------------ connectivity inspector

@@ -505,41 +505,56 @@ func (s *Server) resourceRoutes(mux *http.ServeMux) {
 			writeJSON(w, 200, map[string]any{"ok": true, "job": job})
 			return
 		}
-		path := resPath(res, req.NS, req.Name)
-		var body []byte
-		ctype := "application/merge-patch+json"
-		switch req.Action {
-		case "scale":
-			if req.Replicas == nil || *req.Replicas < 0 || *req.Replicas > 10000 {
-				writeErr(w, 400, errors.New("replicas must be between 0 and 10000"))
-				return
+		if err := applyAction(r.Context(), c, res, req.NS, req.Name, req.Action, req.Replicas); err != nil {
+			var bad errBadAction
+			if errors.As(err, &bad) {
+				writeErr(w, 400, err)
+			} else {
+				writeErr(w, apiStatus(err), errors.New(friendlyErr(err)))
 			}
-			path += "/scale"
-			body = []byte(fmt.Sprintf(`{"spec":{"replicas":%d}}`, *req.Replicas))
-		case "restart":
-			if res.Kind != "Deployment" && res.Kind != "StatefulSet" && res.Kind != "DaemonSet" {
-				writeErr(w, 400, errors.New("restart works on Deployments, StatefulSets and DaemonSets"))
-				return
-			}
-			ctype = "application/strategic-merge-patch+json"
-			body = []byte(fmt.Sprintf(`{"spec":{"template":{"metadata":{"annotations":{"kubectl.kubernetes.io/restartedAt":%q}}}}}`, time.Now().Format(time.RFC3339)))
-		case "cordon", "uncordon":
-			if res.Kind != "Node" {
-				writeErr(w, 400, errors.New("cordon works on nodes"))
-				return
-			}
-			body = []byte(fmt.Sprintf(`{"spec":{"unschedulable":%v}}`, req.Action == "cordon"))
-		default:
-			writeErr(w, 400, errors.New("unknown action"))
 			return
 		}
-		if _, err := c.client.send(r.Context(), http.MethodPatch, path, nil, body, ctype); err != nil {
-			writeErr(w, apiStatus(err), errors.New(friendlyErr(err)))
-			return
-		}
-		c.poke()
 		writeJSON(w, 200, map[string]bool{"ok": true})
 	})
+}
+
+// errBadAction: the action doesn't fit the object (a 400, not an API error)
+type errBadAction string
+
+func (e errBadAction) Error() string { return string(e) }
+
+// applyAction scales, restarts, cordons or uncordons an object, as the caller's user.
+// Used by the dashboard's buttons and by LampBee after the user confirms.
+func applyAction(ctx context.Context, c *Cluster, res APIResource, ns, name, action string, replicas *int) error {
+	path := resPath(res, ns, name)
+	var body []byte
+	ctype := "application/merge-patch+json"
+	switch action {
+	case "scale":
+		if replicas == nil || *replicas < 0 || *replicas > 10000 {
+			return errBadAction("replicas must be between 0 and 10000")
+		}
+		path += "/scale"
+		body = []byte(fmt.Sprintf(`{"spec":{"replicas":%d}}`, *replicas))
+	case "restart":
+		if res.Kind != "Deployment" && res.Kind != "StatefulSet" && res.Kind != "DaemonSet" {
+			return errBadAction("restart works on Deployments, StatefulSets and DaemonSets")
+		}
+		ctype = "application/strategic-merge-patch+json"
+		body = []byte(fmt.Sprintf(`{"spec":{"template":{"metadata":{"annotations":{"kubectl.kubernetes.io/restartedAt":%q}}}}}`, time.Now().Format(time.RFC3339)))
+	case "cordon", "uncordon":
+		if res.Kind != "Node" {
+			return errBadAction("cordon works on nodes")
+		}
+		body = []byte(fmt.Sprintf(`{"spec":{"unschedulable":%v}}`, action == "cordon"))
+	default:
+		return errBadAction("unknown action")
+	}
+	if _, err := c.client.send(ctx, http.MethodPatch, path, nil, body, ctype); err != nil {
+		return err
+	}
+	c.poke()
+	return nil
 }
 
 func (s *Server) denyWrite(w http.ResponseWriter) bool {

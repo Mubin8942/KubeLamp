@@ -233,7 +233,7 @@ function renderTop(route) {
   $('#ctxDot').className = 'dot ' + (c ? c.status : route.ctx ? 'loading' : '');
   $('#ctxDot').hidden = !route.ctx;
   // the Nodes page has its own cluster menu, and Alerting covers every cluster: no cluster or namespace picker there
-  const own = route.section === 'nodes' || (route.section === 'tools' && route.args[0] === 'alerts');
+  const own = route.section === 'nodes' || (route.section === 'tools' && ['alerts', 'lampbee'].includes(route.args[0]));
   $('#ctxPicker').hidden = !route.ctx || own;
   $('#nsPicker').hidden = !route.ctx || own;
   $('#nsName').textContent = S.ns || (c && c.scope === 'namespaced' ? 'My namespaces' : 'All namespaces');
@@ -361,6 +361,7 @@ function live(ms, fn) {
     const u = S.info.user;
     if (u) { $('#userBtn').hidden = false; $('#userName').textContent = u.username; $('#userInit').textContent = u.username.slice(0, 1).toUpperCase(); }
   } catch {}
+  LampBee.refresh();
   await loadClusters();
   navigate();
   try { if (localStorage.getItem('kd.term.open') === '1') Term.show(true); } catch {}
