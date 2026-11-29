@@ -490,3 +490,51 @@ func TestLampBeeAdminOnlyConfig(t *testing.T) {
 		t.Error("admin config")
 	}
 }
+
+func TestLampBeeModelLists(t *testing.T) {
+	// GitHub Models: a bare list with capabilities and a rate limit tier, at /catalog/models
+	gh := `[{"id":"openai/gpt-4.1-mini","name":"OpenAI GPT-4.1-mini","capabilities":["streaming","tool-calling"],"limits":{"max_input_tokens":1048576},"rate_limit_tier":"low"},
+		{"id":"openai/gpt-4.1","capabilities":["streaming","tool-calling"],"rate_limit_tier":"high"},
+		{"id":"microsoft/phi-4","capabilities":["streaming"],"rate_limit_tier":"low"},
+		{"id":"openai/text-embedding-3-small","capabilities":[]}]`
+	ms, err := parseModelList([]byte(gh))
+	if err != nil || len(ms) != 2 || ms[1].ID != "openai/gpt-4.1-mini" || ms[1].Tier != "low" || ms[1].Context != 1048576 || !ms[1].Tools {
+		t.Errorf("GitHub catalog: %v %+v", err, ms)
+	}
+	if u := modelListURL("https://models.github.ai/inference"); u != "https://models.github.ai/catalog/models" {
+		t.Errorf("GitHub list URL: %s", u)
+	}
+	if u := modelListURL("https://api.groq.com/openai/v1"); u != "https://api.groq.com/openai/v1/models" {
+		t.Errorf("Groq list URL: %s", u)
+	}
+	// Groq: {"data":[…]} without tool information; speech and safety models left out
+	groq := `{"object":"list","data":[{"id":"llama-3.3-70b-versatile","context_window":131072},{"id":"whisper-large-v3"},{"id":"playai-tts"},{"id":"meta-llama/llama-guard-4-12b"},{"id":"openai/gpt-oss-120b"}]}`
+	ms, _ = parseModelList([]byte(groq))
+	var ids []string
+	for _, m := range ms {
+		ids = append(ids, m.ID)
+	}
+	if strings.Join(ids, ",") != "llama-3.3-70b-versatile,openai/gpt-oss-120b" || ms[0].Tools {
+		t.Errorf("Groq list: %v", ids)
+	}
+	if _, err := parseModelList([]byte(`"nope"`)); err == nil || !strings.Contains(err.Error(), "type the model ID") {
+		t.Errorf("unknown format: %v", err)
+	}
+	// presets
+	for p, want := range map[string]string{"github": "https://models.github.ai/inference", "groq": "https://api.groq.com/openai/v1"} {
+		c := AgentConfig{Provider: p}
+		if err := c.normalize(); err != nil || c.BaseURL != want {
+			t.Errorf("%s preset: %v %s", p, err, c.BaseURL)
+		}
+	}
+}
+
+func TestLampBeeNoRetryOnDailyQuota(t *testing.T) {
+	e := newAgentEnv(t, func(int, llmRequest) (int, string) {
+		return 429, `{"error":{"message":"Rate limit exceeded: free-models-per-day. Add 10 credits to unlock 1000 free model requests per day"}}`
+	}, nil)
+	_, evs, raw := e.post(t, "/api/agent/chat", map[string]string{"message": "hi"})
+	if er := evOf(evs, "error"); er == nil || !strings.Contains(er.Text, "free-models-per-day") || len(e.llm.reqs) != 1 {
+		t.Errorf("a used-up daily quota is not retried (%d calls):\n%s", len(e.llm.reqs), raw)
+	}
+}

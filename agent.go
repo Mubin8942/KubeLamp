@@ -52,14 +52,15 @@ type AgentConfig struct {
 	UpdatedBy    string    `json:"updatedBy"`
 }
 
-var agentProviders = map[string]string{"openrouter": "https://openrouter.ai/api/v1", "openai": "https://api.openai.com/v1"}
+var agentProviders = map[string]string{"openrouter": "https://openrouter.ai/api/v1", "openai": "https://api.openai.com/v1",
+	"github": "https://models.github.ai/inference", "groq": "https://api.groq.com/openai/v1"}
 
 func (c *AgentConfig) normalize() error {
 	if c.Provider == "" {
 		c.Provider = "openrouter"
 	}
 	if _, ok := agentProviders[c.Provider]; !ok && c.Provider != "custom" {
-		return errors.New("provider must be openrouter, openai or custom")
+		return errors.New("provider must be openrouter, openai, github, groq or custom")
 	}
 	c.BaseURL = strings.TrimRight(strings.TrimSpace(c.BaseURL), "/")
 	if c.BaseURL == "" {
@@ -325,7 +326,8 @@ func (a *Agent) chat(ctx context.Context, cfg AgentConfig, key string, req llmRe
 				msg = out.Error.Message
 			}
 			last = providerError(resp.StatusCode, msg)
-			if resp.StatusCode == 429 || resp.StatusCode >= 500 {
+			// a short-term limit or a server hiccup is worth one retry; a used-up daily quota is not
+			if (resp.StatusCode == 429 && !dailyQuota.MatchString(msg)) || resp.StatusCode >= 500 {
 				continue
 			}
 			return nil, last
@@ -1295,3 +1297,6 @@ func (a *Agent) execute(ctx context.Context, reg *Registry, act *agentAction) er
 	}
 	return nil
 }
+
+// a 429 that says the day's (or month's) allowance is used up: retrying can't help
+var dailyQuota = regexp.MustCompile(`(?i)per[- ]day|daily|per[- ]month|quota|credits?`)

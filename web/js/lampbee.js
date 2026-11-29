@@ -289,7 +289,7 @@ async function viewLampBeeConfig() {
         <label class="ck"><input type="checkbox" id="lcChg" ${c.allowChanges ? 'checked' : ''} ${d.readOnly ? 'disabled' : ''}> Allow changes: restart, scale, delete a pod, always after the user confirms${d.readOnly ? ' <small class="muted">(KubeLamp runs read-only)</small>' : ''}</label>
         <p class="muted">LampBee acts with each user's own cluster access, never more. Questions and the cluster data it looks up (names, logs, events) are sent to the AI provider below.</p></section>
       <section class="card"><h3>AI provider</h3><div class="al-grid">
-        <label class="ct-f"><span>Provider</span><select id="lcProv"><option value="openrouter">OpenRouter</option><option value="openai">OpenAI</option><option value="custom">Other OpenAI-compatible API</option></select></label>
+        <label class="ct-f"><span>Provider</span><select id="lcProv"><option value="openrouter">OpenRouter</option><option value="github">GitHub Models</option><option value="groq">Groq</option><option value="openai">OpenAI</option><option value="custom">Other OpenAI-compatible API (Ollama, vLLM, …)</option></select></label>
         <label class="ct-f al-full"><span>API URL</span><input type="text" id="lcUrl" value="${esc(c.baseUrl || '')}" spellcheck="false"></label>
         <label class="ct-f al-full"><span>API key ${d.keySet ? '<small class="muted">saved, never shown: type a new one to replace it</small>' : ''}</span>
           <input type="password" id="lcKey" autocomplete="new-password" placeholder="${d.keySet ? '•••••• saved: leave empty to keep' : 'sk-or-…'}" spellcheck="false"></label>
@@ -314,7 +314,7 @@ async function viewLampBeeConfig() {
       try {
         const ms = await send('POST', 'agent/models', { provider: $('#lcProv').value, baseUrl: $('#lcUrl').value, apiKey: $('#lcKey').value });
         const s = $('#lcPick');
-        s.innerHTML = `<option value="">${ms.length} models that can use tools…</option>` + ms.map(m => `<option value="${esc(m.id)}">${esc(m.id)}${m.context ? ` (${Math.round(m.context / 1000)}k)` : ''}</option>`).join('');
+        s.innerHTML = `<option value="">${ms.length} chat models…</option>` + ms.map(m => `<option value="${esc(m.id)}">${esc(m.id)}${m.context ? ` (${Math.round(m.context / 1000)}k)` : ''}${m.tier ? ` · ${esc(m.tier)} tier` : ''}${m.tools ? '' : ' · tool use unknown'}</option>`).join('');
         s.hidden = false;
         s.onchange = () => { if (s.value) $('#lcModel').value = s.value; };
       } catch (e) { $('#lcErr').textContent = e.message; }

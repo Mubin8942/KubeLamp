@@ -8,6 +8,8 @@ import (
 	"io"
 	"log"
 	"net/http"
+	"net/url"
+	"regexp"
 	"sort"
 	"strings"
 	"time"
@@ -335,19 +337,33 @@ func errText(err error, enabled bool) string {
 type agentModel struct {
 	ID      string `json:"id"`
 	Name    string `json:"name"`
-	Tools   bool   `json:"tools"`
-	Context int    `json:"context,omitempty"`
+	Tools   bool   `json:"tools"`             // the provider says it can call tools
+	Context int    `json:"context,omitempty"` // input tokens
+	Tier    string `json:"tier,omitempty"`    // GitHub Models rate limit tier (low / high)
 }
 
-// models lists the provider's models; with OpenRouter's details, only those that can
-// call tools (LampBee needs them).
+// not chat models: speech, images, embeddings, safety classifiers
+var notChatModel = regexp.MustCompile(`(?i)whisper|tts|speech|dall-e|image|embed|moderation|guard|rerank|transcribe|audio`)
+
+// modelListURL: where the provider lists its models. GitHub Models keeps its catalog
+// next to the inference API, not under it.
+func modelListURL(base string) string {
+	if u, err := url.Parse(base); err == nil && u.Host == "models.github.ai" {
+		return u.Scheme + "://" + u.Host + "/catalog/models"
+	}
+	return base + "/models"
+}
+
+// models lists the provider's chat models, only those that can call tools when the
+// provider says (OpenRouter's supported_parameters, GitHub's capabilities).
 func (a *Agent) models(ctx context.Context, c AgentConfig, key string) ([]agentModel, error) {
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.BaseURL+"/models", nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, modelListURL(c.BaseURL), nil)
 	if err != nil {
 		return nil, err
 	}
+	req.Header.Set("Accept", "application/json")
 	if key != "" {
 		req.Header.Set("Authorization", "Bearer "+key)
 	}
@@ -360,24 +376,53 @@ func (a *Agent) models(ctx context.Context, c AgentConfig, key string) ([]agentM
 	if resp.StatusCode/100 != 2 {
 		return nil, providerError(resp.StatusCode, short(string(b), 300))
 	}
-	var out struct {
-		Data []struct {
-			ID                  string   `json:"id"`
-			Name                string   `json:"name"`
-			ContextLength       int      `json:"context_length"`
-			SupportedParameters []string `json:"supported_parameters"`
-		} `json:"data"`
+	return parseModelList(b)
+}
+
+type rawModel struct {
+	ID                  string   `json:"id"`
+	Name                string   `json:"name"`
+	ContextLength       int      `json:"context_length"`       // OpenRouter, Groq
+	SupportedParameters []string `json:"supported_parameters"` // OpenRouter
+	Capabilities        []string `json:"capabilities"`         // GitHub Models
+	RateLimitTier       string   `json:"rate_limit_tier"`      // GitHub Models
+	Limits              struct {
+		MaxInputTokens int `json:"max_input_tokens"`
+	} `json:"limits"` // GitHub Models
+}
+
+// parseModelList reads {"data":[…]} (OpenAI, OpenRouter, Groq, Ollama…) or a bare list
+// (GitHub Models' catalog).
+func parseModelList(b []byte) ([]agentModel, error) {
+	var raw []rawModel
+	var wrapped struct {
+		Data []rawModel `json:"data"`
 	}
-	if err := json.Unmarshal(b, &out); err != nil {
-		return nil, errors.New("the model list is not in the OpenAI format")
+	if err := json.Unmarshal(b, &wrapped); err == nil && wrapped.Data != nil {
+		raw = wrapped.Data
+	} else if err := json.Unmarshal(b, &raw); err != nil {
+		return nil, errors.New("the provider's model list is in a format LampBee doesn't know: type the model ID instead")
 	}
-	var ms []agentModel
-	for _, m := range out.Data {
-		tools := m.SupportedParameters == nil || contains(m.SupportedParameters, "tools")
-		if !tools {
+	ms := []agentModel{}
+	for _, m := range raw {
+		if m.ID == "" || notChatModel.MatchString(m.ID) {
 			continue
 		}
-		ms = append(ms, agentModel{ID: m.ID, Name: firstNonEmpty(m.Name, m.ID), Tools: m.SupportedParameters != nil, Context: m.ContextLength})
+		known, tools := false, false
+		switch {
+		case m.SupportedParameters != nil:
+			known, tools = true, contains(m.SupportedParameters, "tools")
+		case m.Capabilities != nil:
+			known, tools = true, contains(m.Capabilities, "tool-calling")
+		}
+		if known && !tools {
+			continue
+		}
+		ctxLen := m.ContextLength
+		if ctxLen == 0 {
+			ctxLen = m.Limits.MaxInputTokens
+		}
+		ms = append(ms, agentModel{ID: m.ID, Name: firstNonEmpty(m.Name, m.ID), Tools: known, Context: ctxLen, Tier: m.RateLimitTier})
 	}
 	sort.Slice(ms, func(i, j int) bool { return ms[i].ID < ms[j].ID })
 	return ms, nil
