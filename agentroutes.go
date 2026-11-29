@@ -376,53 +376,89 @@ func (a *Agent) models(ctx context.Context, c AgentConfig, key string) ([]agentM
 	if resp.StatusCode/100 != 2 {
 		return nil, providerError(resp.StatusCode, short(string(b), 300))
 	}
-	return parseModelList(b)
-}
-
-type rawModel struct {
-	ID                  string   `json:"id"`
-	Name                string   `json:"name"`
-	ContextLength       int      `json:"context_length"`       // OpenRouter, Groq
-	SupportedParameters []string `json:"supported_parameters"` // OpenRouter
-	Capabilities        []string `json:"capabilities"`         // GitHub Models
-	RateLimitTier       string   `json:"rate_limit_tier"`      // GitHub Models
-	Limits              struct {
-		MaxInputTokens int `json:"max_input_tokens"`
-	} `json:"limits"` // GitHub Models
-}
-
-// parseModelList reads {"data":[…]} (OpenAI, OpenRouter, Groq, Ollama…) or a bare list
-// (GitHub Models' catalog).
-func parseModelList(b []byte) ([]agentModel, error) {
-	var raw []rawModel
-	var wrapped struct {
-		Data []rawModel `json:"data"`
+	ms, err := parseModelList(b)
+	if err != nil {
+		log.Printf("lampbee: model list from %s: %v", modelListURL(c.BaseURL), err)
 	}
-	if err := json.Unmarshal(b, &wrapped); err == nil && wrapped.Data != nil {
-		raw = wrapped.Data
-	} else if err := json.Unmarshal(b, &raw); err != nil {
-		return nil, errors.New("the provider's model list is in a format LampBee doesn't know: type the model ID instead")
+	return ms, err
+}
+
+// parseModelList reads a provider's model list, leniently: {"data":[…]} (OpenAI,
+// OpenRouter, Groq, Ollama…), a bare list (GitHub Models' catalog) or {"models"|"value"|
+// "items":[…]}; numbers in any JSON form; entries it can't read are skipped.
+func parseModelList(b []byte) ([]agentModel, error) {
+	var top any
+	if err := json.Unmarshal(b, &top); err != nil {
+		return nil, fmt.Errorf("the provider's model list is not JSON (it starts %q): type the model ID instead", short(string(b), 160))
+	}
+	var items []any
+	switch v := top.(type) {
+	case []any:
+		items = v
+	case map[string]any:
+		for _, k := range []string{"data", "models", "value", "items"} {
+			if a, ok := v[k].([]any); ok {
+				items = a
+				break
+			}
+		}
+	}
+	if items == nil {
+		return nil, fmt.Errorf("the provider's model list is in a format LampBee doesn't know (it starts %q): type the model ID instead", short(string(b), 160))
+	}
+	str := func(m map[string]any, k string) string { s, _ := m[k].(string); return s }
+	num := func(v any) int {
+		switch n := v.(type) {
+		case float64:
+			return int(n)
+		case string:
+			var i int
+			fmt.Sscan(n, &i)
+			return i
+		}
+		return 0
+	}
+	strs := func(v any) ([]string, bool) {
+		a, ok := v.([]any)
+		if !ok {
+			return nil, false
+		}
+		var out []string
+		for _, x := range a {
+			if s, ok := x.(string); ok {
+				out = append(out, strings.ToLower(s))
+			}
+		}
+		return out, true
 	}
 	ms := []agentModel{}
-	for _, m := range raw {
-		if m.ID == "" || notChatModel.MatchString(m.ID) {
+	for _, it := range items {
+		m, ok := it.(map[string]any)
+		if !ok {
+			continue
+		}
+		id := firstNonEmpty(str(m, "id"), str(m, "model"), str(m, "name"))
+		if id == "" || notChatModel.MatchString(id) {
 			continue
 		}
 		known, tools := false, false
-		switch {
-		case m.SupportedParameters != nil:
-			known, tools = true, contains(m.SupportedParameters, "tools")
-		case m.Capabilities != nil:
-			known, tools = true, contains(m.Capabilities, "tool-calling")
+		if ps, ok := strs(m["supported_parameters"]); ok { // OpenRouter
+			known, tools = true, contains(ps, "tools")
+		} else if cs, ok := strs(m["capabilities"]); ok { // GitHub Models
+			known = true
+			tools = contains(cs, "tool-calling") || contains(cs, "tool_calling") || contains(cs, "tools") || contains(cs, "function-calling")
 		}
 		if known && !tools {
 			continue
 		}
-		ctxLen := m.ContextLength
+		ctxLen := num(m["context_length"])
 		if ctxLen == 0 {
-			ctxLen = m.Limits.MaxInputTokens
+			ctxLen = num(m["context_window"])
 		}
-		ms = append(ms, agentModel{ID: m.ID, Name: firstNonEmpty(m.Name, m.ID), Tools: known, Context: ctxLen, Tier: m.RateLimitTier})
+		if lim, ok := m["limits"].(map[string]any); ok && ctxLen == 0 {
+			ctxLen = num(lim["max_input_tokens"])
+		}
+		ms = append(ms, agentModel{ID: id, Name: firstNonEmpty(str(m, "name"), id), Tools: known, Context: ctxLen, Tier: str(m, "rate_limit_tier")})
 	}
 	sort.Slice(ms, func(i, j int) bool { return ms[i].ID < ms[j].ID })
 	return ms, nil

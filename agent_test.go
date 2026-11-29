@@ -538,3 +538,24 @@ func TestLampBeeNoRetryOnDailyQuota(t *testing.T) {
 		t.Errorf("a used-up daily quota is not retried (%d calls):\n%s", len(e.llm.reqs), raw)
 	}
 }
+
+func TestLampBeeModelListsLenient(t *testing.T) {
+	cases := map[string]string{
+		"floats and extra fields": `[{"id":"openai/gpt-4.1-mini","capabilities":["streaming","tool-calling"],"limits":{"max_input_tokens":1048576.0,"max_output_tokens":null},"rate_limit_tier":"low","tags":["x"],"version":"1"}]`,
+		"models wrapper":          `{"models":[{"id":"openai/gpt-4.1-mini","capabilities":["Tool-Calling"]}]}`,
+		"value wrapper":           `{"value":[{"name":"openai/gpt-4.1-mini","context_window":"128000"}]}`,
+		"a broken entry skipped":  `[42, {"id":"openai/gpt-4.1-mini"}, {"nope":true}]`,
+	}
+	for name, body := range cases {
+		ms, err := parseModelList([]byte(body))
+		if err != nil || len(ms) != 1 || ms[0].ID != "openai/gpt-4.1-mini" {
+			t.Errorf("%s: %v %+v", name, err, ms)
+		}
+	}
+	if ms, _ := parseModelList([]byte(cases["floats and extra fields"])); ms[0].Context != 1048576 || ms[0].Tier != "low" {
+		t.Errorf("details: %+v", ms[0])
+	}
+	if _, err := parseModelList([]byte(`<html>Sign in</html>`)); err == nil || !strings.Contains(err.Error(), `starts "<html>Sign in</html>"`) {
+		t.Errorf("the error shows what came back: %v", err)
+	}
+}
