@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
+	"fmt"
 	"io"
 	"log"
 	"net"
@@ -155,7 +156,8 @@ func TestAlertFiresGroupedAndResolves(t *testing.T) {
 		t.Fatalf("one message with one alert (the Deployment), got %+v", sent)
 	}
 	a := sent[0].Alerts[0]
-	if a.Object != "Deployment/api" || !strings.HasPrefix(a.Summary, "2 pods:") || a.Namespace != "pay" {
+	if a.Object != "Deployment/api" || a.Summary != "2 pods CrashLoopBackOff" || a.Namespace != "pay" ||
+		a.Detail != "api-5d4f8-a: CrashLoopBackOff\napi-5d4f8-b: CrashLoopBackOff" {
 		t.Errorf("grouped by workload: %+v", a)
 	}
 	if sent := te.step(15 * time.Second); len(sent) != 0 {
@@ -394,19 +396,24 @@ func TestAlertConditions(t *testing.T) {
 			t.Errorf("%s %v %s %s %s: got %q, want %q", c.rule.Condition, c.rule.Namespaces, c.rule.Kind, c.rule.Workload, c.rule.Labels, got, c.want)
 		}
 	}
-	// the exact error for each pod
-	sum := map[string]string{}
+	// short problem per object (SMS), Kubernetes' full words per pod (email)
+	sum, det := map[string]string{}, map[string]string{}
 	for _, h := range hitsFor(t, snap, AlertRule{Condition: "pod_error"}) {
-		sum[h.Object] = h.Summary
+		sum[h.Object], det[h.Object] = h.Summary, h.Detail
 	}
-	for obj, want := range map[string]string{"Deployment/api": "CrashLoopBackOff", "Deployment/web": "ImagePullBackOff", "Deployment/worker": "OOMKilled (exit code 137) 5m ago",
-		"Pod/batch-x": "Failed: Evicted", "Pod/db-0": "not ready (0/1 containers) for 10m"} {
-		if !strings.Contains(sum[obj], want) {
-			t.Errorf("%s: %q lacks %q", obj, sum[obj], want)
+	for obj, want := range map[string][2]string{
+		"Deployment/api":    {"1 pod CrashLoopBackOff", "api-5d4f8-a: CrashLoopBackOff"},
+		"Deployment/web":    {"1 pod ImagePullBackOff", "web-5d4f8-a: ImagePullBackOff"},
+		"Deployment/worker": {"1 pod OOMKilled", "worker-5d4f8-a: OOMKilled (exit code 137) 5m ago"},
+		"Pod/batch-x":       {"Evicted", "batch-x: Evicted"},
+		"Pod/db-0":          {"not ready 10m", "db-0: not ready (0/1 containers) for 10m"},
+	} {
+		if sum[obj] != want[0] || !strings.HasPrefix(det[obj], want[1]) {
+			t.Errorf("%s: %q / %q, want %q / %q", obj, sum[obj], det[obj], want[0], want[1])
 		}
 	}
-	if h := hitsFor(t, snap, AlertRule{Condition: "pod_cpu", Threshold: 90}); !strings.Contains(h[0].Summary, "CPU 96% of limit") {
-		t.Errorf("cpu summary: %s", h[0].Summary)
+	if h := hitsFor(t, snap, AlertRule{Condition: "pod_cpu", Threshold: 90}); h[0].Summary != "1 pod CPU 96%" || !strings.Contains(h[0].Detail, "CPU 96% of limit") {
+		t.Errorf("cpu: %s / %s", h[0].Summary, h[0].Detail)
 	}
 	// metrics gone: CPU rules have no data instead of silently resolving
 	snap.MetricsAvailable, snap.MetricsErr = false, "metrics.k8s.io not found"
@@ -1010,5 +1017,68 @@ func TestSMSEmptySenderRefusedAtSend(t *testing.T) {
 	cfg := SMSConfig{Enabled: true, URL: "https://sms.example/x", Auth: "none", ContentType: p["contentType"], Body: p["body"]} // saved before the check existed
 	if err := te.sendSMS(cfg, "8801000000001", "x"); err == nil || !strings.Contains(err.Error(), "Sender is empty") {
 		t.Errorf("got %v", err)
+	}
+}
+
+// The case from the field: two pods of one Deployment that can't pull their image, each
+// with a long registry error. The SMS names the Deployment and the error; the email has it all.
+func TestPodErrorShortSMS(t *testing.T) {
+	msg := `rpc error: code = NotFound desc = failed to pull and unpack image "docker.io/nginxinc/nginx-unprivileged:1.27-alpineap": failed to resolve reference`
+	var pods []Pod
+	for _, n := range []string{"nginx-5fd96c776f-vt7v7", "nginx-5fd96c776f-zsv6f"} {
+		p := mkAlertPod("argus-mz-dev", n, "nginx", "Pending")
+		p.Metadata.OwnerReferences = []OwnerRef{{Kind: "ReplicaSet", Name: "nginx-5fd96c776f"}}
+		p.Metadata.Labels["pod-template-hash"] = "5fd96c776f"
+		waiting(&p, "ErrImagePull")
+		p.Status.ContainerStatuses[0].State.Waiting.Message = msg
+		pods = append(pods, p)
+	}
+	snap := mkSnap(pods, []Deployment{mkDeploy("argus-mz-dev", "nginx", 2, 0)})
+	h := hitsFor(t, snap, AlertRule{Condition: "pod_error"})
+	if len(h) != 1 || h[0].Summary != "2 pods ErrImagePull" || !strings.Contains(h[0].Detail, "nginx-5fd96c776f-vt7v7: ErrImagePull: rpc error: code = NotFound") {
+		t.Fatalf("hits: %+v", h)
+	}
+	n := notice{Kind: "firing", At: time.Date(2026, 11, 29, 9, 33, 0, 0, time.UTC), Rule: AlertRule{Name: "Argus", Severity: "warning", Cluster: "stgcl01", Condition: "pod_error", SMSText: defaultSMS("pod_error")},
+		Alerts: []Alert{{Namespace: "argus-mz-dev", Object: h[0].Object, Summary: h[0].Summary, Detail: h[0].Detail}}}
+	if got := smsText(n.Rule.SMSText, n, 0); got != "Cluster: stgcl01\nNamespace: argus-mz-dev\nIssue: Deployment nginx: 2 pods ErrImagePull\nStatus: FIRING (WARNING)" {
+		t.Errorf("SMS:\n%s", got)
+	}
+	if body := renderMsg(defEmailBody, noticeVars(n)); !strings.Contains(body, "    nginx-5fd96c776f-zsv6f: ErrImagePull: rpc error") {
+		t.Errorf("the email keeps the full error:\n%s", body)
+	}
+}
+
+// However many objects fail, the SMS fits and still has every line but the extra issues.
+func TestSMSAlwaysFits(t *testing.T) {
+	n := notice{Kind: "firing", At: time.Now(), Rule: AlertRule{Name: "x", Severity: "critical", Cluster: "stgcl01", Condition: "pod_error"}}
+	for i := 0; i < 10; i++ {
+		n.Alerts = append(n.Alerts, Alert{Namespace: "argus-mz-dev", Object: fmt.Sprintf("Deployment/service-number-%02d", i), Summary: "3 pods CrashLoopBackOff (exit 1)"})
+	}
+	for _, max := range []int{0, 160, 320, 1000} {
+		got := smsText(defaultSMS("pod_error"), n, max)
+		limit := max
+		if limit == 0 {
+			limit = defSMSMax
+		}
+		if len([]rune(got)) > limit || !strings.HasPrefix(got, "Cluster: stgcl01\nNamespace: argus-mz-dev\nIssue: Deployment service-number-00") ||
+			!strings.HasSuffix(got, "Status: FIRING (CRITICAL)") {
+			t.Errorf("max %d (%d chars):\n%s", max, len([]rune(got)), got)
+		}
+		if max != 1000 && !regexp.MustCompile(`\(\+\d+ more\)`).MatchString(got) {
+			t.Errorf("max %d: says how many more:\n%s", max, got)
+		}
+		if max == 1000 && strings.Contains(got, "more)") {
+			t.Errorf("everything fits in 1000:\n%s", got)
+		}
+	}
+	// one issue longer than the limit: cut, the status line stays
+	n.Alerts = []Alert{{Namespace: "ns", Object: "Deployment/a", Summary: strings.Repeat("very long problem text ", 30)}}
+	if got := smsText(defaultSMS("pod_error"), n, 160); len([]rune(got)) > 160 || !strings.HasSuffix(got, "Status: FIRING (CRITICAL)") || !strings.Contains(got, "...") {
+		t.Errorf("long issue (%d chars):\n%s", len([]rune(got)), got)
+	}
+	// plain characters only
+	n.Alerts = []Alert{{Namespace: "ns", Object: "Deployment/a", Summary: "cut…"}}
+	if got := smsText("{{issue}} · ok", n, 0); got != "Deployment a: cut... - ok" {
+		t.Errorf("plain: %q", got)
 	}
 }

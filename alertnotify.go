@@ -43,6 +43,7 @@ type SMSConfig struct {
 	PresentID   string `json:"presentId"`
 	LinkID      string `json:"linkId"`
 	Sender      string `json:"sender"`
+	MaxLength   int    `json:"maxLength"` // longest SMS text sent (0 = 320 characters)
 	// WSSE with a fixed digest (as some gateways are set up): used when WSSEDigest is set,
 	// else a fresh nonce and digest are made from the password for every message
 	WSSENonce   string `json:"wsseNonce"`
@@ -150,6 +151,11 @@ func noticeVars(n notice) map[string]string {
 			where = strings.Replace(a.Object, "/", " ", 1)
 		}
 		lines = append(lines, "- "+where+": "+a.Summary+since)
+		for _, d := range strings.Split(a.Detail, "\n") {
+			if d != "" {
+				lines = append(lines, "    "+d)
+			}
+		}
 		sums = append(sums, a.Object+" "+a.Summary)
 	}
 	v["namespace"] = strings.Join(nss, ", ")
@@ -185,6 +191,50 @@ func renderMsg(tpl string, vars map[string]string) string {
 	return strings.TrimSpace(strings.Join(out, "\n"))
 }
 
+const defSMSMax = 320 // two SMS parts
+
+// smsText renders the rule's SMS so that it always fits in max characters: when the issues
+// don't fit, the first ones are listed with "(+N more)", then the issue is cut short; the
+// other lines (cluster, namespace, status) stay whole. Only plain characters are used, as
+// many gateways send anything else as a much shorter Unicode SMS.
+func smsText(tpl string, n notice, max int) string {
+	if max <= 0 {
+		max = defSMSMax
+	}
+	v := noticeVars(n)
+	var issues []string
+	for _, a := range n.Alerts {
+		issues = append(issues, strings.Replace(a.Object, "/", " ", 1)+": "+a.Summary)
+	}
+	plain := strings.NewReplacer("…", "...", "·", "-", "’", "'", "“", "\"", "”", "\"", "—", "-", "–", "-")
+	render := func(issue string) string {
+		v["issue"] = issue
+		return plain.Replace(renderMsg(tpl, v))
+	}
+	size := func(s string) int { return len([]rune(s)) }
+	out := render(strings.Join(issues, "\n"))
+	if size(out) <= max || len(issues) == 0 {
+		return out
+	}
+	for k := len(issues) - 1; k >= 1; k-- {
+		if out = render(strings.Join(issues[:k], "\n") + fmt.Sprintf("\n(+%d more)", len(issues)-k)); size(out) <= max {
+			return out
+		}
+	}
+	more := ""
+	if len(issues) > 1 {
+		more = fmt.Sprintf(" (+%d more)", len(issues)-1)
+	}
+	first := []rune(issues[0])
+	if over := size(render(issues[0]+more)) - max; over > 0 && over+3 < len(first) {
+		out = render(string(first[:len(first)-over-3]) + "..." + more)
+	}
+	if r := []rune(out); len(r) > max { // the template alone is too long
+		out = string(r[:max-3]) + "..."
+	}
+	return out
+}
+
 // ---------------------------------------------------------------- delivery
 
 // send delivers one notice to the rule's phone numbers and email addresses.
@@ -203,9 +253,15 @@ func (e *AlertEngine) send(n notice) []HistoryEntry {
 	what := map[string]string{"firing": "alert", "reminder": "reminder", "resolved": "resolved message", "test": "test message"}[n.Kind]
 	var out []HistoryEntry
 	if len(n.Rule.SMS) > 0 {
-		text := renderMsg(n.Rule.SMSText, vars)
+		max := ch.SMS.MaxLength
+		if max <= 0 {
+			max = defSMSMax
+		}
+		var text string
 		if n.Kind == "test" {
-			text = "[TEST] " + text
+			text = "[TEST] " + smsText(n.Rule.SMSText, n, max-7)
+		} else {
+			text = smsText(n.Rule.SMSText, n, max)
 		}
 		var failed []string
 		for _, to := range n.Rule.SMS {

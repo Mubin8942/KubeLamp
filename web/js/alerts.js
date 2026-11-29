@@ -27,7 +27,7 @@ async function viewAlerts(route) {
     return `<div class="page-head"><div><div class="crumbs">Tools</div><h1>Alerting</h1>
       <div class="sub"><span>${D.rules.length} rule${D.rules.length === 1 ? '' : 's'}</span><span>${firing ? stLabel(firing + ' firing', 'critical') : stLabel('nothing firing', 'good')}</span>
       <span class="muted">checked every 15 s · times in ${esc(D.zone || 'server time')}</span></div></div>
-      <div class="right">${canEdit() ? `<button class="btn primary" id="alNew">${ICON.scale}New rule</button>` : ''}</div></div>
+      <div class="right"><button class="btn" id="alRefresh" title="Load the latest alerts now">${ICON.restart}Refresh</button>${canEdit() ? `<button class="btn primary" id="alNew">${ICON.scale}New rule</button>` : ''}</div></div>
       ${!canEdit() ? '<div class="banner info"><b>View only.</b><span>Only admins can create or change alerts.</span></div>' : ''}
       ${canEdit() && !D.channels.sms && !D.channels.email ? '<div class="banner"><b>Nothing can be sent yet.</b><span>Set up SMS or email on the <a href="#" data-tab-go="channels">Channels</a> tab; until then alerts only show here.</span></div>' : ''}
       <div class="tabs" id="alTabs">${[['active', `Active${D.active.length ? ` (${D.active.length})` : ''}`], ['rules', `Rules (${D.rules.length})`], ['history', 'History'], ...(canEdit() ? [['channels', 'Channels']] : [])]
@@ -46,6 +46,10 @@ async function viewAlerts(route) {
       render();
     }));
     $('#alNew')?.addEventListener('click', () => openEditor(null));
+    $('#alRefresh').addEventListener('click', async e => {
+      const b = e.currentTarget; b.disabled = true;
+      try { await load(); render(); toast('Alerts refreshed'); } catch (err) { toast(err.message, 'err'); b.disabled = false; }
+    });
     ({ active: drawActive, rules: drawRules, history: drawHistory, channels: drawChannels })[tab]();
   }
 
@@ -217,7 +221,7 @@ async function viewAlerts(route) {
     chanCard('email');
   }
 
-  const SMS_FIELDS = [['url', 'Gateway URL', 'https://sms.example.com/1/smsmessaging/outbound/{{sender}}/requests', 'wide'], ['sender', 'Sender (shown as {{sender}})', 'alerts'],
+  const SMS_FIELDS = [['url', 'Gateway URL', 'https://sms.example.com/1/smsmessaging/outbound/{{sender}}/requests', 'wide'], ['sender', 'Sender (shown as {{sender}})', 'alerts'], ['maxLength', 'Max SMS length (characters)', '320'],
     ['serviceId', 'Service ID', ''], ['fa', 'FA', ''], ['presentId', 'Present ID', ''], ['linkId', 'Link ID', '']];
   const MAIL_FIELDS = [['host', 'SMTP server', 'smtp.example.com'], ['port', 'Port', '587'], ['from', 'From address', 'kubelamp@example.com'], ['fromName', 'From name', 'KubeLamp']];
 
@@ -228,7 +232,7 @@ async function viewAlerts(route) {
     const title = isSms ? 'SMS' : 'Email';
     if (!edit && set) {
       const rows = isSms ? [['Status', c.enabled ? stLabel('on', 'good') : stLabel('off', 'warning')], ['Gateway', `<span class="mono">${esc(c.url)}</span>`], ['Request', esc(`${c.method} · ${c.contentType || 'no body type'} · auth ${c.auth}`)],
-        ['Sender', esc(c.sender || '—')], ['Service ID', esc(c.serviceId || '—')], ['FA / Present ID / Link ID', esc([c.fa || '—', c.presentId || '—', c.linkId || '—'].join(' / '))],
+        ['Sender', esc(c.sender || '—')], ['Max length', `${esc(c.maxLength || 320)} characters <span class="muted">(longer alerts list the first issues and “+N more”)</span>`], ['Service ID', esc(c.serviceId || '—')], ['FA / Present ID / Link ID', esc([c.fa || '—', c.presentId || '—', c.linkId || '—'].join(' / '))],
         ['Username', c.usernameSet ? '•••••• <span class="muted">set</span>' : '<span class="muted">not set</span>'], ['Password', c.passwordSet ? '•••••• <span class="muted">set</span>' : '<span class="muted">not set</span>'],
         ...(c.auth === 'wsse' ? [['WSSE digest', c.wsseDigestSet ? `fixed (•••••• set) · nonce <span class="mono">${esc(c.wsseNonce)}</span> · created <span class="mono">${esc(c.wsseCreated)}</span>` : 'made from the password for every message']] : [])]
         : [['Status', c.enabled ? stLabel('on', 'good') : stLabel('off', 'warning')], ['Server', `<span class="mono">${esc(c.host)}:${esc(c.port || (c.security === 'tls' ? 465 : c.security === 'none' ? 25 : 587))}</span>`], ['Security', esc(c.security.toUpperCase())],
@@ -293,6 +297,7 @@ async function viewAlerts(route) {
       const body = {};
       $$('[data-k]', el).forEach(i => { body[i.dataset.k] = i.type === 'checkbox' ? i.checked : i.dataset.k === 'password' ? i.value : i.value.trim(); });
       if (!isSms) body.port = +body.port || 0;
+      else body.maxLength = +body.maxLength || 0;
       const b = e.currentTarget; b.disabled = true;
       try { chans = await send('PUT', 'alerts/channels/' + kind, body); toast(`${title} saved`); await refresh(true); chanCard(kind); }
       catch (err) { $('[data-err]', el).textContent = err.message; b.disabled = false; }

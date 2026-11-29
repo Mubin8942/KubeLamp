@@ -363,6 +363,7 @@ type Alert struct {
 	Namespace string    `json:"namespace"`
 	Object    string    `json:"object"`
 	Summary   string    `json:"summary"`
+	Detail    string    `json:"detail,omitempty"`
 	State     string    `json:"state"` // pending | firing
 	Since     time.Time `json:"since"` // condition first seen
 	FiredAt   time.Time `json:"firedAt,omitempty"`

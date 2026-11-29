@@ -265,7 +265,7 @@ func (e *AlertEngine) apply(r *AlertRule, res evalResult, now time.Time) ([]Hist
 			e.active[key] = a
 		}
 		a.seen = true
-		a.RuleName, a.Severity, a.Cluster, a.Namespace, a.Object, a.Summary = r.Name, r.Severity, r.Cluster, h.NS, h.Object, h.Summary
+		a.RuleName, a.Severity, a.Cluster, a.Namespace, a.Object, a.Summary, a.Detail = r.Name, r.Severity, r.Cluster, h.NS, h.Object, h.Summary, h.Detail
 		if a.State == "pending" && now.Sub(a.Since) >= time.Duration(r.For)*time.Second {
 			a.State, a.FiredAt = "firing", now
 			hist = append(hist, histOf("fired", r, a, now, a.Summary))

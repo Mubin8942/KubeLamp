@@ -21,7 +21,8 @@ type alertHit struct {
 	Key     string // object key, unique within the rule
 	NS      string
 	Object  string // "Deployment/api", "Node/w01"
-	Summary string
+	Summary string // short: the object's problem in a few words (SMS)
+	Detail  string // optional: the full story, one line per pod (email)
 }
 
 // errNoData: the cluster's data can't be read right now. Alerts keep their state (nothing
@@ -217,21 +218,29 @@ var badWaiting = map[string]bool{"CrashLoopBackOff": true, "ImagePullBackOff": t
 	"CreateContainerConfigError": true, "CreateContainerError": true, "RunContainerError": true, "ContainerCannotRun": true,
 	"PreCreateHookError": true, "PostStartHookError": true}
 
-// podProblems lists everything wrong with a pod, with Kubernetes' own words: failed or
-// evicted, containers that cannot start (and why), recent crashes and OOM kills, too many
-// restarts, and pods Pending or not ready for longer than `stuck`.
-func podProblems(p *Pod, now time.Time, window, stuck time.Duration, restarts int, limit float64) []string {
+// podIssue is one thing wrong with a pod: Short names it for an SMS ("ErrImagePull",
+// "CrashLoopBackOff (exit 1)"), Long has Kubernetes' full words for the email.
+type podIssue struct{ Short, Long string }
+
+// podProblems lists everything wrong with a pod, most important first: failed or evicted,
+// containers that cannot start (and why), recent crashes and OOM kills, too many restarts,
+// and pods Pending or not ready for longer than `stuck`.
+func podProblems(p *Pod, now time.Time, window, stuck time.Duration, restarts int, limit float64) []podIssue {
 	if p.Metadata.DeletionTimestamp != nil || p.Status.Phase == "Succeeded" {
 		return nil
 	}
-	var out []string
-	add := func(s string) {
-		if s = strings.TrimSpace(s); s != "" && !contains(out, s) {
-			out = append(out, s)
+	var out []podIssue
+	add := func(sh, long string) {
+		for _, x := range out {
+			if x.Long == long {
+				return
+			}
 		}
+		out = append(out, podIssue{sh, strings.TrimSpace(long)})
 	}
 	if p.Status.Phase == "Failed" {
-		add("Failed: " + short(firstNonEmpty(p.Status.Reason, "Failed")+" "+p.Status.Message, 140))
+		r := firstNonEmpty(p.Status.Reason, "Failed")
+		add(r, short(r+": "+p.Status.Message, 200))
 	}
 	many := len(p.Status.ContainerStatuses) > 1
 	name := func(c string) string {
@@ -240,34 +249,42 @@ func podProblems(p *Pod, now time.Time, window, stuck time.Duration, restarts in
 		}
 		return ""
 	}
+	exit := func(reason string, code int) string {
+		if reason == "OOMKilled" {
+			return reason
+		}
+		return fmt.Sprintf("%s (exit %d)", firstNonEmpty(reason, "Error"), code)
+	}
 	blocked := false // a container can't start: Pending / not ready add nothing
 	for _, cs := range p.Status.ContainerStatuses {
 		last := cs.LastState.Terminated
 		if w := cs.State.Waiting; w != nil && badWaiting[w.Reason] {
 			blocked = true
-			msg := w.Reason
+			sh, long := w.Reason, w.Reason
 			if w.Reason == "CrashLoopBackOff" && last != nil {
-				msg += fmt.Sprintf(", last exit code %d (%s)", last.ExitCode, firstNonEmpty(last.Reason, "Error"))
+				sh += fmt.Sprintf(" (exit %d)", last.ExitCode)
+				long += fmt.Sprintf(", last exit code %d (%s)", last.ExitCode, firstNonEmpty(last.Reason, "Error"))
 			} else if w.Message != "" {
-				msg += ": " + short(w.Message, 140)
+				long += ": " + short(w.Message, 240)
 			}
 			if cs.RestartCount > 0 {
-				msg += fmt.Sprintf(", %d restarts", cs.RestartCount)
+				long += fmt.Sprintf(", %d restarts", cs.RestartCount)
 			}
-			add(name(cs.Name) + msg)
+			add(sh, name(cs.Name)+long)
 			continue
 		}
 		if t := cs.State.Terminated; t != nil && t.ExitCode != 0 {
 			blocked = true
-			add(fmt.Sprintf("%sexited with code %d (%s)", name(cs.Name), t.ExitCode, firstNonEmpty(t.Reason, "Error")))
+			add(exit(t.Reason, t.ExitCode), fmt.Sprintf("%sexited with code %d (%s)", name(cs.Name), t.ExitCode, firstNonEmpty(t.Reason, "Error")))
 			continue
 		}
 		if last != nil && (last.ExitCode != 0 || last.Reason == "OOMKilled") && !last.FinishedAt.IsZero() && now.Sub(last.FinishedAt) <= window {
-			add(fmt.Sprintf("%s%s (exit code %d) %s ago", name(cs.Name), firstNonEmpty(last.Reason, "Error"), last.ExitCode, ago(now.Sub(last.FinishedAt))))
+			add(exit(last.Reason, last.ExitCode), fmt.Sprintf("%s%s (exit code %d) %s ago", name(cs.Name), firstNonEmpty(last.Reason, "Error"), last.ExitCode, ago(now.Sub(last.FinishedAt))))
 		}
 	}
 	if limit > 0 && float64(restarts) >= limit {
-		add(fmt.Sprintf("restarted %d times in %s", restarts, ago(window)))
+		r := fmt.Sprintf("%d restarts in %s", restarts, ago(window))
+		add(r, "restarted "+r)
 	}
 	if blocked || p.Status.Phase == "Failed" {
 		return out
@@ -283,18 +300,18 @@ func podProblems(p *Pod, now time.Time, window, stuck time.Duration, restarts in
 	switch p.Status.Phase {
 	case "Pending":
 		if d := now.Sub(p.Metadata.CreationTimestamp); d >= stuck {
-			why := podStatus(p)
+			why, reason := podStatus(p), podStatus(p)
 			for _, c := range p.Status.Conditions {
 				if c.Type == "PodScheduled" && c.Status == "False" {
-					why = "not scheduled: " + short(firstNonEmpty(c.Message, c.Reason), 140)
+					why, reason = "not scheduled: "+short(firstNonEmpty(c.Message, c.Reason), 200), firstNonEmpty(c.Reason, "Unschedulable")
 				}
 			}
-			add(fmt.Sprintf("Pending for %s (%s)", ago(d), why))
+			add(fmt.Sprintf("Pending %s (%s)", ago(d), reason), fmt.Sprintf("Pending for %s (%s)", ago(d), why))
 		}
 	case "Running":
 		if rd, tot := podReady(p); rd < tot {
 			if d := now.Sub(since("Ready")); d >= stuck {
-				add(fmt.Sprintf("not ready (%d/%d containers) for %s", rd, tot, ago(d)))
+				add("not ready "+ago(d), fmt.Sprintf("not ready (%d/%d containers) for %s", rd, tot, ago(d)))
 			}
 		}
 	}
@@ -304,24 +321,24 @@ func podProblems(p *Pod, now time.Time, window, stuck time.Duration, restarts in
 func evalPods(env *evalEnv, r *AlertRule, sc *ruleScope) []alertHit {
 	snap, now := env.snap, env.now
 	window := time.Duration(r.Window * float64(time.Minute))
-	var check func(p *Pod) string
+	var check func(p *Pod) []podIssue
 	switch r.Condition {
 	case "pod_error":
 		stuck := time.Duration(r.Threshold * float64(time.Minute))
-		check = func(p *Pod) string {
+		check = func(p *Pod) []podIssue {
 			key := env.c.Info.Name + "/" + p.Metadata.Namespace + "/" + p.Metadata.Name + "/" + p.Metadata.UID
 			n := env.restarts.delta(key, now, podRestarts(p), p.Metadata.CreationTimestamp, window)
-			return strings.Join(podProblems(p, now, window, stuck, n, r.Limit), "; ")
+			return podProblems(p, now, window, stuck, n, r.Limit)
 		}
 	case "pod_cpu", "pod_mem":
 		cpu := r.Condition == "pod_cpu"
-		check = func(p *Pod) string {
+		check = func(p *Pod) []podIssue {
 			if p.Status.Phase != "Running" {
-				return ""
+				return nil
 			}
 			u, ok := snap.PodUsage[p.Metadata.Namespace+"/"+p.Metadata.Name]
 			if !ok {
-				return ""
+				return nil
 			}
 			reqC, reqM, limC, limM := podResources(&p.Spec)
 			use, base, of := u.Mem, limM, "limit"
@@ -335,16 +352,16 @@ func evalPods(env *evalEnv, r *AlertRule, sc *ruleScope) []alertHit {
 				}
 			}
 			if base == 0 {
-				return ""
+				return nil
 			}
 			pct := use / base * 100
 			if pct < r.Threshold {
-				return ""
+				return nil
 			}
 			if cpu {
-				return fmt.Sprintf("CPU %.0f%% of %s (%.2f of %.2f cores)", pct, of, use, base)
+				return []podIssue{{fmt.Sprintf("CPU %.0f%%", pct), fmt.Sprintf("CPU %.0f%% of %s (%.2f of %.2f cores)", pct, of, use, base)}}
 			}
-			return fmt.Sprintf("memory %.0f%% of %s (%s of %s)", pct, of, fmtBytes(use), fmtBytes(base))
+			return []podIssue{{fmt.Sprintf("memory %.0f%%", pct), fmt.Sprintf("memory %.0f%% of %s (%s of %s)", pct, of, fmtBytes(use), fmtBytes(base))}}
 		}
 	}
 	if check == nil {
@@ -352,7 +369,10 @@ func evalPods(env *evalEnv, r *AlertRule, sc *ruleScope) []alertHit {
 	}
 	type group struct {
 		ns, object string
-		pods       []string
+		owned      bool
+		pods       int
+		reasons    map[string]int // short reason → pods
+		details    []string
 	}
 	groups := map[string]*group{}
 	for i := range snap.Pods {
@@ -378,36 +398,50 @@ func evalPods(env *evalEnv, r *AlertRule, sc *ruleScope) []alertHit {
 		default:
 			continue
 		}
-		why := check(p)
-		if why == "" {
+		issues := check(p)
+		if len(issues) == 0 {
 			continue
 		}
-		key, obj := "Pod/"+ns+"/"+p.Metadata.Name, "Pod/"+p.Metadata.Name
+		key, obj, owned := "Pod/"+ns+"/"+p.Metadata.Name, "Pod/"+p.Metadata.Name, false
 		if oname != "" && okind != "Node" {
-			key, obj = okind+"/"+ns+"/"+oname, okind+"/"+oname
+			key, obj, owned = okind+"/"+ns+"/"+oname, okind+"/"+oname, true
 		}
 		g := groups[key]
 		if g == nil {
-			g = &group{ns: ns, object: obj}
+			g = &group{ns: ns, object: obj, owned: owned, reasons: map[string]int{}}
 			groups[key] = g
 		}
-		g.pods = append(g.pods, p.Metadata.Name+" "+why)
+		g.pods++
+		g.reasons[issues[0].Short]++ // a pod counts once, under its main problem
+		var long []string
+		for _, x := range issues {
+			long = append(long, x.Long)
+		}
+		g.details = append(g.details, p.Metadata.Name+": "+strings.Join(long, "; "))
 	}
 	var hits []alertHit
 	for key, g := range groups {
-		sort.Strings(g.pods)
-		sum := "pod " + g.pods[0]
-		if len(g.pods) > 1 {
-			shown := g.pods
-			if len(shown) > 3 {
-				shown = shown[:3]
-			}
-			sum = fmt.Sprintf("%d pods: %s", len(g.pods), strings.Join(shown, "; "))
-			if len(g.pods) > 3 {
-				sum += fmt.Sprintf("; +%d more", len(g.pods)-3)
+		type rc struct {
+			r string
+			n int
+		}
+		var rs []rc
+		for r, n := range g.reasons {
+			rs = append(rs, rc{r, n})
+		}
+		sort.Slice(rs, func(i, j int) bool { return rs[i].n > rs[j].n || rs[i].n == rs[j].n && rs[i].r < rs[j].r })
+		var parts []string
+		for _, x := range rs {
+			if !g.owned { // a pod of its own: just the problem
+				parts = append(parts, x.r)
+			} else if x.n == 1 {
+				parts = append(parts, "1 pod "+x.r)
+			} else {
+				parts = append(parts, fmt.Sprintf("%d pods %s", x.n, x.r))
 			}
 		}
-		hits = append(hits, alertHit{Key: key, NS: g.ns, Object: g.object, Summary: sum})
+		sort.Strings(g.details)
+		hits = append(hits, alertHit{Key: key, NS: g.ns, Object: g.object, Summary: strings.Join(parts, ", "), Detail: strings.Join(g.details, "\n")})
 	}
 	return hits
 }

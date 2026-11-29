@@ -299,7 +299,10 @@ func (s *Server) alertRoutes(mux *http.ServeMux) {
 			out["error"], out["noData"] = n.err.Error(), errors.As(n.err, &nd)
 		}
 		v := noticeVars(n.notice)
-		out["preview"] = map[string]string{"sms": renderMsg(rule.SMSText, v), "subject": renderMsg(rule.EmailSubject, v),
+		e.mu.Lock()
+		max := e.ch.SMS.MaxLength
+		e.mu.Unlock()
+		out["preview"] = map[string]string{"sms": smsText(rule.SMSText, n.notice, max), "subject": renderMsg(rule.EmailSubject, v),
 			"body": renderMsg(rule.EmailBody, v), "sample": strconv.FormatBool(n.sample)}
 		writeJSON(w, 200, out)
 	})
@@ -552,7 +555,7 @@ func (e *AlertEngine) checkNow(ctx context.Context, c *Cluster, rule *AlertRule,
 		res.err = err
 		for _, h := range hits {
 			res.Alerts = append(res.Alerts, Alert{Key: h.Key, Rule: rule.ID, RuleName: rule.Name, Severity: rule.Severity, Cluster: rule.Cluster,
-				Namespace: h.NS, Object: h.Object, Summary: h.Summary, State: "firing", Since: now, FiredAt: now})
+				Namespace: h.NS, Object: h.Object, Summary: h.Summary, Detail: h.Detail, State: "firing", Since: now, FiredAt: now})
 		}
 		sortAlerts(res.Alerts)
 	}
@@ -597,6 +600,9 @@ func checkSMS(c *SMSConfig) error {
 	c.WSSENonce, c.WSSECreated = strings.TrimSpace(c.WSSENonce), strings.TrimSpace(c.WSSECreated)
 	if strings.ContainsAny(c.WSSENonce+c.WSSECreated+c.WSSEDigest, "\r\n\"") {
 		return errors.New("nonce, created and digest must not contain quotes or line breaks")
+	}
+	if c.MaxLength != 0 && (c.MaxLength < 70 || c.MaxLength > 2000) {
+		return errors.New("max SMS length: between 70 and 2000 characters (0 for 320)")
 	}
 	if strings.ContainsAny(c.ContentType, "\r\n") || len(c.Body) > 8000 || len(c.Headers) > 4000 {
 		return errors.New("content type, headers or body are not valid")
