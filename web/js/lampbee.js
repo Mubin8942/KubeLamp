@@ -308,7 +308,24 @@ async function viewLampBeeConfig() {
       <div class="al-row"><button type="button" class="btn primary" id="lcSave">Save</button><button type="button" class="btn" id="lcTest">Test connection</button>
         ${d.keySet ? '<button type="button" class="btn ghost danger" id="lcClear">Remove API key</button>' : ''}<span class="muted" id="lcTestOut"></span></div></div>`;
     $('#lcProv').value = c.provider || 'openrouter';
-    $('#lcProv').addEventListener('change', e => { const u = d.providers[e.target.value]; $('#lcUrl').value = u || ''; $('#lcUrl').placeholder = u ? '' : 'https://your-gateway.example/v1'; });
+    // a model belongs to its provider: switching provider (or API URL) clears the model and the loaded list
+    const resetModels = hint => {
+      $('#lcModel').value = '';
+      $('#lcModel').placeholder = hint;
+      const s = $('#lcPick'); s.innerHTML = ''; s.value = ''; s.hidden = true;
+    };
+    const MODEL_HINT = { openrouter: 'e.g. openai/gpt-4.1-mini (load the list)', github: 'e.g. openai/gpt-4.1-mini (load the list)', groq: 'e.g. openai/gpt-oss-120b (load the list)',
+      openai: 'e.g. gpt-4.1-mini (load the list)', custom: 'e.g. qwen2.5:14b for Ollama (load the list)' };
+    $('#lcModel').placeholder = MODEL_HINT[c.provider || 'openrouter'] || '';
+    $('#lcProv').addEventListener('change', e => {
+      const u = d.providers[e.target.value];
+      $('#lcUrl').value = u || ''; $('#lcUrl').placeholder = u ? '' : 'https://your-gateway.example/v1';
+      resetModels(MODEL_HINT[e.target.value] || '');
+      $('#lcErr').textContent = '';
+    });
+    let urlWas = $('#lcUrl').value;
+    $('#lcUrl').addEventListener('change', e => { if (e.target.value.trim() !== urlWas.trim()) { urlWas = e.target.value; resetModels(MODEL_HINT[$('#lcProv').value] || ''); } });
+    $('#lcModel').addEventListener('input', () => { const s = $('#lcPick'); if (s.value && s.value !== $('#lcModel').value) s.value = ''; });
     $('#lcLoad').onclick = async ev => {
       const b = ev.currentTarget; b.disabled = true; b.textContent = 'Loading…';
       try {
@@ -316,6 +333,7 @@ async function viewLampBeeConfig() {
         const s = $('#lcPick');
         s.innerHTML = `<option value="">${ms.length} chat models…</option>` + ms.map(m => `<option value="${esc(m.id)}">${esc(m.id)}${m.context ? ` (${Math.round(m.context / 1000)}k)` : ''}${m.tier ? ` · ${esc(m.tier)} tier` : ''}${m.tools ? '' : ' · tool use unknown'}</option>`).join('');
         s.hidden = false;
+        s.value = [...s.options].some(o => o.value === $('#lcModel').value) ? $('#lcModel').value : '';
         s.onchange = () => { if (s.value) $('#lcModel').value = s.value; };
       } catch (e) { $('#lcErr').textContent = e.message; }
       b.disabled = false; b.textContent = 'Load models';
