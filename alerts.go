@@ -44,6 +44,7 @@ type condDef struct {
 	Target  string     `json:"target"` // pod | workload | job | cronjob | node | pvc | externalsecret | event | cluster
 	Thresh  *condParam `json:"threshold,omitempty"`
 	Window  *condParam `json:"window,omitempty"`
+	Limit   *condParam `json:"limit,omitempty"`
 	Match   string     `json:"match,omitempty"` // label of the text pattern field ("" = none)
 	Metrics bool       `json:"metrics,omitempty"`
 	Instant bool       `json:"instant,omitempty"` // a one-off happening: no "resolved" message
@@ -54,14 +55,8 @@ var (
 	pctParam  = func(def float64) *condParam { return &condParam{"Threshold", "%", def, 1, 100} }
 	minParam  = func(label string, def, max float64) *condParam { return &condParam{label, "min", def, 1, max} }
 	condTable = []condDef{
-		{ID: "pod_error", Group: "Pods", Label: "Pod has an error", Help: "CrashLoopBackOff, image pull errors, OOMKilled, config errors, failed or evicted, or a container that exited with an error in the time window.", Target: "pod", Window: minParam("Recent exits within", 15, 1440)},
-		{ID: "pod_crashloop", Group: "Pods", Label: "CrashLoopBackOff", Help: "A container keeps crashing and Kubernetes waits before restarting it.", Target: "pod"},
-		{ID: "pod_imagepull", Group: "Pods", Label: "Image pull error", Help: "ImagePullBackOff, ErrImagePull or InvalidImageName.", Target: "pod"},
-		{ID: "pod_oom", Group: "Pods", Label: "OOMKilled", Help: "A container was killed for using more memory than its limit.", Target: "pod", Window: minParam("Within the last", 15, 1440), Instant: true},
-		{ID: "pod_restarts", Group: "Pods", Label: "Restarts too often", Help: "Container restarts within the time window (counted while KubeLamp watches).", Target: "pod", Thresh: &condParam{"Restarts", "", 3, 1, 1000}, Window: minParam("Within", 15, 120)},
-		{ID: "pod_pending", Group: "Pods", Label: "Pod stuck in Pending", Help: "Not scheduled or not started. Use \"For\" to set how long.", Target: "pod", DefFor: 300},
-		{ID: "pod_not_ready", Group: "Pods", Label: "Pod running but not ready", Help: "Readiness probe failing. Use \"For\" to set how long.", Target: "pod", DefFor: 300},
-		{ID: "pod_failed", Group: "Pods", Label: "Pod failed or evicted", Help: "Phase Failed, including evictions.", Target: "pod"},
+		{ID: "pod_error", Group: "Pods", Label: "Pod has a problem", Help: "Any pod problem, reported with Kubernetes' exact error: CrashLoopBackOff (with the last exit code), image pull errors, config errors, OOMKilled or other crashes in the time window, too many restarts, failed or evicted, and pods Pending or not ready for too long.",
+			Target: "pod", Thresh: &condParam{"Pending or not ready longer than", "min", 5, 1, 1440}, Window: minParam("Crashes and restarts within", 15, 120), Limit: &condParam{"Restarts in that time", "", 3, 1, 1000}},
 		{ID: "pod_cpu", Group: "Resources", Label: "Pod CPU high", Help: "CPU use as a share of the pod's CPU limit (its request if it has no limit).", Target: "pod", Thresh: pctParam(90), Metrics: true, DefFor: 300},
 		{ID: "pod_mem", Group: "Resources", Label: "Pod memory high", Help: "Memory use as a share of the pod's memory limit (its request if it has no limit).", Target: "pod", Thresh: pctParam(90), Metrics: true, DefFor: 120},
 		{ID: "workload_unavailable", Group: "Workloads", Label: "Replicas unavailable", Help: "A Deployment, StatefulSet or DaemonSet has fewer ready pods than it wants.", Target: "workload", DefFor: 120},
@@ -108,6 +103,7 @@ type AlertRule struct {
 	Condition   string   `json:"condition"`
 	Threshold   float64  `json:"threshold"`
 	Window      float64  `json:"window"` // minutes
+	Limit       float64  `json:"limit"`  // a second number (pod restarts)
 	Match       string   `json:"match"`
 	For         int      `json:"for"` // seconds the condition must hold
 
@@ -129,9 +125,12 @@ type AlertRule struct {
 }
 
 const (
-	defSMSText      = "[{{status}}] {{severity}}: {{rule}} - {{summary}} ({{cluster}}/{{namespace}}) {{time}}"
-	defEmailSubject = "[{{status}}] {{rule}}: {{count}} alert(s) on {{cluster}}"
-	defEmailBody    = "{{status}}: {{rule}} ({{severity}})\n\n{{description}}\n\nCluster: {{cluster}}\nTime: {{time}}\n\n{{list}}\n\nSent by KubeLamp."
+	defEmailSubject = "[{{status}}] {{cluster}}: {{rule}}"
+	defEmailBody    = "Cluster: {{cluster}}\nNamespace: {{namespace}}\nStatus: {{status}} ({{severity}})\n\n{{list}}\n\n{{description}}\n\nRule: {{rule}}\nTime: {{time}}"
+	// what earlier versions filled in: replaced by the new defaults when a rule is loaded
+	oldSMSText      = "[{{status}}] {{severity}}: {{rule}} - {{summary}} ({{cluster}}/{{namespace}}) {{time}}"
+	oldEmailSubject = "[{{status}}] {{rule}}: {{count}} alert(s) on {{cluster}}"
+	oldEmailBody    = "{{status}}: {{rule}} ({{severity}})\n\n{{description}}\n\nCluster: {{cluster}}\nTime: {{time}}\n\n{{list}}\n\nSent by KubeLamp."
 )
 
 var (
@@ -140,11 +139,48 @@ var (
 	kindNames = []string{"", "Deployment", "StatefulSet", "DaemonSet", "Job", "CronJob"}
 )
 
+// defaultSMS is the SMS text a rule starts with: cluster, namespace (not for node or
+// cluster conditions), the issue, and the status. Nothing else.
+func defaultSMS(condition string) string {
+	ns := "Namespace: {{namespace}}\n"
+	if d := condByID[condition]; d != nil && (d.Target == "node" || d.Target == "cluster") {
+		ns = ""
+	}
+	return "Cluster: {{cluster}}\n" + ns + "Issue: {{issue}}\nStatus: {{status}} ({{severity}})"
+}
+
+// conditions folded into "pod_error" (it reports every pod problem)
+var legacyPodConds = map[string]bool{"pod_crashloop": true, "pod_imagepull": true, "pod_oom": true, "pod_restarts": true,
+	"pod_pending": true, "pod_not_ready": true, "pod_failed": true}
+
+// migrate updates a rule saved by an earlier version.
+func (r *AlertRule) migrate() {
+	if legacyPodConds[r.Condition] {
+		r.Condition, r.Threshold, r.Window, r.Limit = "pod_error", 0, 0, 0
+		if r.For == 300 { // the old Pending / not ready default: now part of the condition
+			r.For = 0
+		}
+	}
+	if r.SMSText == oldSMSText {
+		r.SMSText = ""
+	}
+	if r.EmailSubject == oldEmailSubject {
+		r.EmailSubject = ""
+	}
+	if r.EmailBody == oldEmailBody {
+		r.EmailBody = ""
+	}
+	_ = r.normalize() // fills the new defaults; a rule that no longer checks out shows its error when edited
+}
+
 // normalize fills defaults and checks a rule; it returns a message for the user.
 func (r *AlertRule) normalize() error {
 	r.Name = strings.TrimSpace(r.Name)
 	if r.Name == "" || len(r.Name) > 100 {
 		return errors.New("give the rule a name (at most 100 characters)")
+	}
+	if legacyPodConds[r.Condition] {
+		r.Condition = "pod_error"
 	}
 	d := condByID[r.Condition]
 	if d == nil {
@@ -210,6 +246,9 @@ func (r *AlertRule) normalize() error {
 	if err := param(d.Window, &r.Window, "the time window"); err != nil {
 		return err
 	}
+	if err := param(d.Limit, &r.Limit, "the number of restarts"); err != nil {
+		return err
+	}
 	if d.Match == "" {
 		r.Match = ""
 	}
@@ -243,7 +282,7 @@ func (r *AlertRule) normalize() error {
 	}
 	r.Description = strings.TrimSpace(r.Description)
 	if r.SMSText = strings.TrimSpace(r.SMSText); r.SMSText == "" {
-		r.SMSText = defSMSText
+		r.SMSText = defaultSMS(r.Condition)
 	}
 	if r.EmailSubject = strings.TrimSpace(r.EmailSubject); r.EmailSubject == "" {
 		r.EmailSubject = defEmailSubject

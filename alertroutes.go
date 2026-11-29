@@ -150,7 +150,7 @@ func (s *Server) alertRoutes(mux *http.ServeMux) {
 		writeJSON(w, 200, map[string]any{
 			"canEdit": isAdmin, "catalog": condTable, "rules": rules, "active": active, "silences": sil, "zone": zone,
 			"channels": map[string]bool{"sms": ch.SMS.Enabled && ch.SMS.URL != "", "email": ch.Email.Enabled && ch.Email.Host != ""},
-			"defaults": map[string]string{"smsText": defSMSText, "emailSubject": defEmailSubject, "emailBody": defEmailBody},
+			"defaults": map[string]any{"sms": smsDefaults(), "emailSubject": defEmailSubject, "emailBody": defEmailBody, "old": []string{oldSMSText, oldEmailSubject, oldEmailBody}},
 		})
 	})
 
@@ -292,15 +292,15 @@ func (s *Server) alertRoutes(mux *http.ServeMux) {
 		if !ok {
 			return
 		}
-		n := e.checkNow(r.Context(), s.R(r).Get(rule.Cluster), rule, "test")
+		n := e.checkNow(r.Context(), s.R(r).Get(rule.Cluster), rule, "firing") // previewed as it would go out
 		out := map[string]any{"matches": n.Alerts, "error": "", "noData": false}
 		if n.err != nil {
 			var nd errNoData
 			out["error"], out["noData"] = n.err.Error(), errors.As(n.err, &nd)
 		}
 		v := noticeVars(n.notice)
-		out["preview"] = map[string]string{"sms": renderTpl(rule.SMSText, v, nil), "subject": renderTpl(rule.EmailSubject, v, nil),
-			"body": renderTpl(rule.EmailBody, v, nil), "sample": strconv.FormatBool(n.sample)}
+		out["preview"] = map[string]string{"sms": renderMsg(rule.SMSText, v), "subject": renderMsg(rule.EmailSubject, v),
+			"body": renderMsg(rule.EmailBody, v), "sample": strconv.FormatBool(n.sample)}
 		writeJSON(w, 200, out)
 	})
 
@@ -634,4 +634,13 @@ func checkEmail(c *EmailConfig) error {
 	}
 	c.FromName = noCRLF(strings.TrimSpace(c.FromName))
 	return nil
+}
+
+// smsDefaults: the default SMS text of every condition, for the rule editor
+func smsDefaults() map[string]string {
+	m := map[string]string{}
+	for _, d := range condTable {
+		m[d.ID] = defaultSMS(d.ID)
+	}
+	return m
 }

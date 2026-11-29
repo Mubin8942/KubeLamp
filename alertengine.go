@@ -90,6 +90,9 @@ func newAlertEngine(srv *Server, dataDir string) (*AlertEngine, error) {
 	}
 	e.st.load("rules.json", &rf)
 	e.rules = rf.Rules
+	for _, r := range e.rules {
+		r.migrate()
+	}
 	var sf struct {
 		Active   []*Alert  `json:"active"`
 		Silences []Silence `json:"silences"`

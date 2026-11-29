@@ -130,8 +130,9 @@ func noticeVars(n notice) map[string]string {
 	if d := condByID[n.Rule.Condition]; d != nil {
 		v["condition"] = d.Label
 	}
-	var nss, lines, sums []string
+	var nss, lines, sums, issues []string
 	for _, a := range as {
+		issues = append(issues, strings.Replace(a.Object, "/", " ", 1)+": "+a.Summary)
 		if a.Namespace != "" && !contains(nss, a.Namespace) {
 			nss = append(nss, a.Namespace)
 		}
@@ -143,10 +144,16 @@ func noticeVars(n notice) map[string]string {
 		if !a.FiredAt.IsZero() && n.Kind != "test" {
 			since = " (since " + a.FiredAt.Format("15:04") + ")"
 		}
+		if a.Namespace != "" {
+			where = a.Namespace + " · " + strings.Replace(a.Object, "/", " ", 1)
+		} else {
+			where = strings.Replace(a.Object, "/", " ", 1)
+		}
 		lines = append(lines, "- "+where+": "+a.Summary+since)
 		sums = append(sums, a.Object+" "+a.Summary)
 	}
 	v["namespace"] = strings.Join(nss, ", ")
+	v["issue"] = strings.Join(issues, "\n")
 	v["list"] = strings.Join(lines, "\n")
 	if len(as) > 0 {
 		v["object"], v["summary"] = as[0].Object, as[0].Summary
@@ -161,6 +168,21 @@ func noticeVars(n notice) map[string]string {
 		v["summary"] = fmt.Sprintf("%d alerts: %s", len(as), s)
 	}
 	return v
+}
+
+// renderMsg fills a message template and drops "Label:" lines left without a value (a
+// Namespace line for a node alert, say).
+func renderMsg(tpl string, vars map[string]string) string {
+	lines := strings.Split(renderTpl(tpl, vars, nil), "\n")
+	out := lines[:0]
+	for _, l := range lines {
+		t := strings.TrimSpace(l)
+		if strings.HasSuffix(t, ":") && !strings.Contains(strings.TrimSuffix(t, ":"), ":") && len(t) < 40 && strings.Contains(tpl, t+" {{") {
+			continue
+		}
+		out = append(out, l)
+	}
+	return strings.TrimSpace(strings.Join(out, "\n"))
 }
 
 // ---------------------------------------------------------------- delivery
@@ -181,7 +203,7 @@ func (e *AlertEngine) send(n notice) []HistoryEntry {
 	what := map[string]string{"firing": "alert", "reminder": "reminder", "resolved": "resolved message", "test": "test message"}[n.Kind]
 	var out []HistoryEntry
 	if len(n.Rule.SMS) > 0 {
-		text := renderTpl(n.Rule.SMSText, vars, nil)
+		text := renderMsg(n.Rule.SMSText, vars)
 		if n.Kind == "test" {
 			text = "[TEST] " + text
 		}
@@ -198,8 +220,8 @@ func (e *AlertEngine) send(n notice) []HistoryEntry {
 		}
 	}
 	if len(n.Rule.Email) > 0 {
-		subj := renderTpl(n.Rule.EmailSubject, vars, nil)
-		body := renderTpl(n.Rule.EmailBody, vars, nil)
+		subj := renderMsg(n.Rule.EmailSubject, vars)
+		body := renderMsg(n.Rule.EmailBody, vars)
 		if n.Kind == "test" {
 			subj = "[TEST] " + subj
 		}

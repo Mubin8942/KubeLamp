@@ -232,7 +232,8 @@ function renderTop(route) {
   $('#ctxName').textContent = route.ctx ? shortName(route.ctx) : 'All clusters';
   $('#ctxDot').className = 'dot ' + (c ? c.status : route.ctx ? 'loading' : '');
   $('#ctxDot').hidden = !route.ctx;
-  const own = route.section === 'nodes'; // the Nodes page has its own cluster menu; namespaces don't apply
+  // the Nodes page has its own cluster menu, and Alerting covers every cluster: no cluster or namespace picker there
+  const own = route.section === 'nodes' || (route.section === 'tools' && route.args[0] === 'alerts');
   $('#ctxPicker').hidden = !route.ctx || own;
   $('#nsPicker').hidden = !route.ctx || own;
   $('#nsName').textContent = S.ns || (c && c.scope === 'namespaced' ? 'My namespaces' : 'All namespaces');

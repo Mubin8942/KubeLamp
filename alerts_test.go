@@ -148,7 +148,7 @@ func TestAlertFiresGroupedAndResolves(t *testing.T) {
 	waiting(&p2, "CrashLoopBackOff")
 	deps := []Deployment{mkDeploy("pay", "api", 2, 0), mkDeploy("pay", "web", 1, 1)}
 	te.setSnap(mkSnap([]Pod{p1, p2, ok}, deps))
-	r := te.addRule(t, AlertRule{Condition: "pod_crashloop", Namespaces: []string{"pay"}, NotifyResolved: true})
+	r := te.addRule(t, AlertRule{Condition: "pod_error", Namespaces: []string{"pay"}, NotifyResolved: true})
 
 	sent := te.step(0)
 	if len(sent) != 1 || sent[0].Kind != "firing" || len(sent[0].Alerts) != 1 {
@@ -187,8 +187,9 @@ func TestAlertFiresGroupedAndResolves(t *testing.T) {
 func TestAlertForDurationRepeatAndNoData(t *testing.T) {
 	te := newTestEngine(t)
 	p := mkAlertPod("pay", "api-5d4f8-a", "api", "Pending")
+	p.Metadata.CreationTimestamp = te.clock.Add(-time.Hour) // Pending for an hour
 	te.setSnap(mkSnap([]Pod{p}, []Deployment{mkDeploy("pay", "api", 1, 0)}))
-	r := te.addRule(t, AlertRule{Condition: "pod_pending", For: 300, Repeat: 60})
+	r := te.addRule(t, AlertRule{Condition: "pod_error", For: 300, Repeat: 60})
 	if sent := te.step(0); len(sent) != 0 || te.activeFor(r.ID)[0].State != "pending" {
 		t.Fatal("pending first")
 	}
@@ -336,6 +337,7 @@ func TestAlertConditions(t *testing.T) {
 	evicted.Status.Reason = "Evicted"
 	notReady := mkAlertPod("pay", "db-0", "", "Running")
 	notReady.Status.ContainerStatuses[0].Ready = false
+	notReady.Status.Conditions = []Condition{{Type: "Ready", Status: "False", LastTransitionTime: now.Add(-10 * time.Minute)}}
 	hot := mkAlertPod("pay", "cpu-5d4f8-a", "cpu", "Running")
 	hot.Spec.Containers[0].Resources.Limits = ResourceList{"cpu": "500m", "memory": "100Mi"}
 	healthy := mkAlertPod("kube-system", "dns-5d4f8-a", "dns", "Running")
@@ -365,18 +367,14 @@ func TestAlertConditions(t *testing.T) {
 		rule AlertRule
 		want string
 	}{
-		{AlertRule{Condition: "pod_error"}, "Deployment/api,Deployment/web,Deployment/worker,Pod/batch-x"},
+		{AlertRule{Condition: "pod_error"}, "Deployment/api,Deployment/web,Deployment/worker,Pod/batch-x,Pod/db-0"},
 		{AlertRule{Condition: "pod_error", Namespaces: []string{"sh*"}}, "Deployment/web"},
 		{AlertRule{Condition: "pod_error", Kind: "Deployment", Workload: "/^(api|worker)$/"}, "Deployment/api,Deployment/worker"},
 		{AlertRule{Condition: "pod_error", Workload: "batch-*"}, "Pod/batch-x"},
 		{AlertRule{Condition: "pod_error", Labels: "app=web"}, "Deployment/web"},
-		{AlertRule{Condition: "pod_crashloop"}, "Deployment/api"},
-		{AlertRule{Condition: "pod_imagepull"}, "Deployment/web"},
-		{AlertRule{Condition: "pod_oom", Window: 15}, "Deployment/worker"},
-		{AlertRule{Condition: "pod_oom", Window: 2}, ""},
-		{AlertRule{Condition: "pod_pending"}, "Deployment/web"},
-		{AlertRule{Condition: "pod_not_ready"}, "Deployment/api,Pod/db-0"},
-		{AlertRule{Condition: "pod_failed"}, "Pod/batch-x"},
+		{AlertRule{Condition: "pod_error", Window: 2}, "Deployment/api,Deployment/web,Pod/batch-x,Pod/db-0"},              // the OOM kill is older
+		{AlertRule{Condition: "pod_error", Threshold: 30}, "Deployment/api,Deployment/web,Deployment/worker,Pod/batch-x"}, // not ready for 10 min only
+		{AlertRule{Condition: "pod_crashloop"}, "Deployment/api,Deployment/web,Deployment/worker,Pod/batch-x,Pod/db-0"},   // old rules: every pod problem
 		{AlertRule{Condition: "pod_cpu", Threshold: 90}, "Deployment/cpu"},
 		{AlertRule{Condition: "pod_cpu", Threshold: 99}, ""},
 		{AlertRule{Condition: "pod_mem", Threshold: 40}, "Deployment/cpu"},
@@ -394,6 +392,17 @@ func TestAlertConditions(t *testing.T) {
 	for _, c := range cases {
 		if got := objs(hitsFor(t, snap, c.rule)); got != c.want {
 			t.Errorf("%s %v %s %s %s: got %q, want %q", c.rule.Condition, c.rule.Namespaces, c.rule.Kind, c.rule.Workload, c.rule.Labels, got, c.want)
+		}
+	}
+	// the exact error for each pod
+	sum := map[string]string{}
+	for _, h := range hitsFor(t, snap, AlertRule{Condition: "pod_error"}) {
+		sum[h.Object] = h.Summary
+	}
+	for obj, want := range map[string]string{"Deployment/api": "CrashLoopBackOff", "Deployment/web": "ImagePullBackOff", "Deployment/worker": "OOMKilled (exit code 137) 5m ago",
+		"Pod/batch-x": "Failed: Evicted", "Pod/db-0": "not ready (0/1 containers) for 10m"} {
+		if !strings.Contains(sum[obj], want) {
+			t.Errorf("%s: %q lacks %q", obj, sum[obj], want)
 		}
 	}
 	if h := hitsFor(t, snap, AlertRule{Condition: "pod_cpu", Threshold: 90}); !strings.Contains(h[0].Summary, "CPU 96% of limit") {
@@ -451,11 +460,11 @@ func TestRestartBookAndCronOf(t *testing.T) {
 }
 
 func TestAlertRuleNormalize(t *testing.T) {
-	ok := AlertRule{Name: "api down", Cluster: "prod", Condition: "pod_restarts", SMS: []string{"+1 555-0100-000"}, Email: []string{"Ops <ops@example.com>"}}
+	ok := AlertRule{Name: "api down", Cluster: "prod", Condition: "pod_error", SMS: []string{"+1 555-0100-000"}, Email: []string{"Ops <ops@example.com>"}}
 	if err := ok.normalize(); err != nil {
 		t.Fatal(err)
 	}
-	if ok.Threshold != 3 || ok.Window != 15 || ok.SMS[0] != "+15550100000" || ok.Email[0] != "ops@example.com" || ok.Severity != "warning" || ok.SMSText != defSMSText {
+	if ok.Threshold != 5 || ok.Window != 15 || ok.Limit != 3 || ok.SMS[0] != "+15550100000" || ok.Email[0] != "ops@example.com" || ok.Severity != "warning" || ok.SMSText != defaultSMS("pod_error") {
 		t.Errorf("defaults: %+v", ok)
 	}
 	empty := AlertRule{Name: "x", Cluster: "prod", Condition: "node_not_ready"}
@@ -486,20 +495,52 @@ func TestAlertRuleNormalize(t *testing.T) {
 
 func TestAlertTemplates(t *testing.T) {
 	at := time.Date(2026, 11, 24, 9, 30, 0, 0, time.UTC)
-	n := notice{Kind: "firing", At: at, Rule: AlertRule{Name: "API crash", Severity: "critical", Cluster: "prod", Description: "Call the payments team."},
-		Alerts: []Alert{{Namespace: "pay", Object: "Deployment/api", Summary: "2 pods: a CrashLoopBackOff", FiredAt: at}}}
+	n := notice{Kind: "firing", At: at, Rule: AlertRule{Name: "Argus health", Severity: "critical", Cluster: "stgcl01", Condition: "workload_unavailable", Description: "Call the payments team."},
+		Alerts: []Alert{{Namespace: "argus-mz-dev", Object: "Deployment/nginx", Summary: "0 of 2 replicas available", FiredAt: at}}}
 	v := noticeVars(n)
-	got := renderTpl("[{{status}}] {{ severity }} {{rule}}: {{summary}} ({{cluster}}/{{namespace}}) {{time}} {{unknown}}", v, nil)
-	if got != "[FIRING] CRITICAL API crash: 2 pods: a CrashLoopBackOff (prod/pay) 2026-11-24 09:30 {{unknown}}" {
-		t.Errorf("rendered: %q", got)
+	if got := renderMsg(defaultSMS("workload_unavailable"), v); got != "Cluster: stgcl01\nNamespace: argus-mz-dev\nIssue: Deployment nginx: 0 of 2 replicas available\nStatus: FIRING (CRITICAL)" {
+		t.Errorf("SMS:\n%s", got)
 	}
-	if body := renderTpl(defEmailBody, v, nil); !strings.Contains(body, "Call the payments team.") || !strings.Contains(body, "- pay/Deployment/api: 2 pods") {
+	if got := renderTpl("{{ rule }} {{unknown}}", v, nil); got != "Argus health {{unknown}}" {
+		t.Errorf("placeholders: %q", got)
+	}
+	if body := renderMsg(defEmailBody, v); !strings.Contains(body, "Call the payments team.") || !strings.Contains(body, "- argus-mz-dev · Deployment nginx: 0 of 2 replicas available") {
 		t.Errorf("email body: %s", body)
+	}
+	// node alerts: no Namespace line at all
+	node := notice{Kind: "resolved", At: at, Rule: AlertRule{Name: "n", Severity: "warning", Cluster: "stgcl01", Condition: "node_not_ready"},
+		Alerts: []Alert{{Object: "Node/w01", Summary: "NotReady"}}}
+	if got := renderMsg(defaultSMS("node_not_ready"), noticeVars(node)); got != "Cluster: stgcl01\nIssue: Node w01: NotReady\nStatus: RESOLVED (WARNING)" {
+		t.Errorf("node SMS:\n%s", got)
+	}
+	if got := renderMsg(defEmailBody, noticeVars(node)); strings.Contains(got, "Namespace:") {
+		t.Errorf("empty Namespace line kept:\n%s", got)
+	}
+	if got := renderMsg("Note:\n{{issue}}", noticeVars(node)); !strings.HasPrefix(got, "Note:") {
+		t.Errorf("the user's own lines stay: %q", got)
 	}
 	n.Alerts = append(n.Alerts, Alert{Namespace: "shop", Object: "Node/w01", Summary: "NotReady"})
 	v = noticeVars(n)
-	if v["count"] != "2" || v["namespace"] != "pay, shop" || !strings.HasPrefix(v["summary"], "2 alerts: ") || v["object"] != "2 objects" {
+	if v["count"] != "2" || v["namespace"] != "argus-mz-dev, shop" || v["issue"] != "Deployment nginx: 0 of 2 replicas available\nNode w01: NotReady" {
 		t.Errorf("many: %v", v)
+	}
+}
+
+func TestAlertRuleMigrate(t *testing.T) {
+	r := AlertRule{ID: "r", Name: "old", Cluster: "prod", Condition: "pod_pending", For: 300, SMSText: oldSMSText, EmailSubject: oldEmailSubject, EmailBody: oldEmailBody}
+	r.migrate()
+	if r.Condition != "pod_error" || r.For != 0 || r.SMSText != defaultSMS("pod_error") || r.EmailSubject != defEmailSubject || r.EmailBody != defEmailBody || r.Threshold != 5 {
+		t.Errorf("migrated: %+v", r)
+	}
+	own := AlertRule{ID: "r", Name: "mine", Cluster: "prod", Condition: "workload_unavailable", SMSText: "my text"}
+	own.migrate()
+	if own.SMSText != "my text" {
+		t.Error("a user's own text is kept")
+	}
+	for _, d := range condTable {
+		if legacyPodConds[d.ID] {
+			t.Errorf("%s is folded into pod_error", d.ID)
+		}
 	}
 }
 
@@ -806,7 +847,7 @@ func TestAlertAPI(t *testing.T) {
 		t.Error("silence for unknown rule")
 	}
 	_, body = do("GET", "/api/alerts", "")
-	if !strings.Contains(body, `"canEdit":true`) || !strings.Contains(body, `"sms":true`) || !strings.Contains(body, `"pod_crashloop"`) {
+	if !strings.Contains(body, `"canEdit":true`) || !strings.Contains(body, `"sms":true`) || !strings.Contains(body, `"pod_error"`) || strings.Contains(body, `"pod_crashloop"`) {
 		t.Errorf("overview: %s", body[:min(400, len(body))])
 	}
 }

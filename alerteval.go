@@ -212,106 +212,106 @@ func ago(d time.Duration) string {
 
 // ---------------------------------------------------------------- pods
 
-var (
-	badWaiting = map[string]bool{"CrashLoopBackOff": true, "ImagePullBackOff": true, "ErrImagePull": true, "InvalidImageName": true,
-		"CreateContainerConfigError": true, "CreateContainerError": true, "RunContainerError": true, "ContainerCannotRun": true}
-	pullWaiting = map[string]bool{"ImagePullBackOff": true, "ErrImagePull": true, "InvalidImageName": true}
-)
+// waiting reasons that mean a container cannot run
+var badWaiting = map[string]bool{"CrashLoopBackOff": true, "ImagePullBackOff": true, "ErrImagePull": true, "InvalidImageName": true,
+	"CreateContainerConfigError": true, "CreateContainerError": true, "RunContainerError": true, "ContainerCannotRun": true,
+	"PreCreateHookError": true, "PostStartHookError": true}
+
+// podProblems lists everything wrong with a pod, with Kubernetes' own words: failed or
+// evicted, containers that cannot start (and why), recent crashes and OOM kills, too many
+// restarts, and pods Pending or not ready for longer than `stuck`.
+func podProblems(p *Pod, now time.Time, window, stuck time.Duration, restarts int, limit float64) []string {
+	if p.Metadata.DeletionTimestamp != nil || p.Status.Phase == "Succeeded" {
+		return nil
+	}
+	var out []string
+	add := func(s string) {
+		if s = strings.TrimSpace(s); s != "" && !contains(out, s) {
+			out = append(out, s)
+		}
+	}
+	if p.Status.Phase == "Failed" {
+		add("Failed: " + short(firstNonEmpty(p.Status.Reason, "Failed")+" "+p.Status.Message, 140))
+	}
+	many := len(p.Status.ContainerStatuses) > 1
+	name := func(c string) string {
+		if many {
+			return c + ": "
+		}
+		return ""
+	}
+	blocked := false // a container can't start: Pending / not ready add nothing
+	for _, cs := range p.Status.ContainerStatuses {
+		last := cs.LastState.Terminated
+		if w := cs.State.Waiting; w != nil && badWaiting[w.Reason] {
+			blocked = true
+			msg := w.Reason
+			if w.Reason == "CrashLoopBackOff" && last != nil {
+				msg += fmt.Sprintf(", last exit code %d (%s)", last.ExitCode, firstNonEmpty(last.Reason, "Error"))
+			} else if w.Message != "" {
+				msg += ": " + short(w.Message, 140)
+			}
+			if cs.RestartCount > 0 {
+				msg += fmt.Sprintf(", %d restarts", cs.RestartCount)
+			}
+			add(name(cs.Name) + msg)
+			continue
+		}
+		if t := cs.State.Terminated; t != nil && t.ExitCode != 0 {
+			blocked = true
+			add(fmt.Sprintf("%sexited with code %d (%s)", name(cs.Name), t.ExitCode, firstNonEmpty(t.Reason, "Error")))
+			continue
+		}
+		if last != nil && (last.ExitCode != 0 || last.Reason == "OOMKilled") && !last.FinishedAt.IsZero() && now.Sub(last.FinishedAt) <= window {
+			add(fmt.Sprintf("%s%s (exit code %d) %s ago", name(cs.Name), firstNonEmpty(last.Reason, "Error"), last.ExitCode, ago(now.Sub(last.FinishedAt))))
+		}
+	}
+	if limit > 0 && float64(restarts) >= limit {
+		add(fmt.Sprintf("restarted %d times in %s", restarts, ago(window)))
+	}
+	if blocked || p.Status.Phase == "Failed" {
+		return out
+	}
+	since := func(typ string) time.Time {
+		for _, c := range p.Status.Conditions {
+			if c.Type == typ && !c.LastTransitionTime.IsZero() {
+				return c.LastTransitionTime
+			}
+		}
+		return p.Metadata.CreationTimestamp
+	}
+	switch p.Status.Phase {
+	case "Pending":
+		if d := now.Sub(p.Metadata.CreationTimestamp); d >= stuck {
+			why := podStatus(p)
+			for _, c := range p.Status.Conditions {
+				if c.Type == "PodScheduled" && c.Status == "False" {
+					why = "not scheduled: " + short(firstNonEmpty(c.Message, c.Reason), 140)
+				}
+			}
+			add(fmt.Sprintf("Pending for %s (%s)", ago(d), why))
+		}
+	case "Running":
+		if rd, tot := podReady(p); rd < tot {
+			if d := now.Sub(since("Ready")); d >= stuck {
+				add(fmt.Sprintf("not ready (%d/%d containers) for %s", rd, tot, ago(d)))
+			}
+		}
+	}
+	return out
+}
 
 func evalPods(env *evalEnv, r *AlertRule, sc *ruleScope) []alertHit {
 	snap, now := env.snap, env.now
 	window := time.Duration(r.Window * float64(time.Minute))
-	recent := func(t time.Time) bool { return !t.IsZero() && now.Sub(t) <= window }
 	var check func(p *Pod) string
 	switch r.Condition {
 	case "pod_error":
-		check = func(p *Pod) string {
-			if p.Status.Phase == "Failed" {
-				return "failed: " + short(firstNonEmpty(p.Status.Reason, p.Status.Message, "Failed"), 80)
-			}
-			for _, cs := range p.Status.ContainerStatuses {
-				if w := cs.State.Waiting; w != nil && badWaiting[w.Reason] {
-					return fmt.Sprintf("%s (%s)", w.Reason, cs.Name)
-				}
-				if t := cs.State.Terminated; t != nil && t.ExitCode != 0 && p.Status.Phase != "Succeeded" {
-					return fmt.Sprintf("%s exited with code %d (%s)", cs.Name, t.ExitCode, firstNonEmpty(t.Reason, "Error"))
-				}
-				if t := cs.LastState.Terminated; t != nil && t.ExitCode != 0 && recent(t.FinishedAt) {
-					return fmt.Sprintf("%s exited with code %d (%s) %s ago", cs.Name, t.ExitCode, firstNonEmpty(t.Reason, "Error"), ago(now.Sub(t.FinishedAt)))
-				}
-			}
-			return ""
-		}
-	case "pod_crashloop":
-		check = func(p *Pod) string {
-			for _, cs := range p.Status.ContainerStatuses {
-				if w := cs.State.Waiting; w != nil && w.Reason == "CrashLoopBackOff" {
-					return fmt.Sprintf("CrashLoopBackOff (%s, %d restarts)", cs.Name, cs.RestartCount)
-				}
-			}
-			return ""
-		}
-	case "pod_imagepull":
-		check = func(p *Pod) string {
-			for _, cs := range p.Status.ContainerStatuses {
-				if w := cs.State.Waiting; w != nil && pullWaiting[w.Reason] {
-					return fmt.Sprintf("%s: %s", w.Reason, cs.Image)
-				}
-			}
-			return ""
-		}
-	case "pod_oom":
-		check = func(p *Pod) string {
-			for _, cs := range p.Status.ContainerStatuses {
-				for _, t := range []*struct {
-					Reason     string    `json:"reason"`
-					ExitCode   int       `json:"exitCode"`
-					FinishedAt time.Time `json:"finishedAt"`
-				}{cs.State.Terminated, cs.LastState.Terminated} {
-					if t != nil && t.Reason == "OOMKilled" && recent(t.FinishedAt) {
-						return fmt.Sprintf("%s OOMKilled %s ago", cs.Name, ago(now.Sub(t.FinishedAt)))
-					}
-				}
-			}
-			return ""
-		}
-	case "pod_restarts":
+		stuck := time.Duration(r.Threshold * float64(time.Minute))
 		check = func(p *Pod) string {
 			key := env.c.Info.Name + "/" + p.Metadata.Namespace + "/" + p.Metadata.Name + "/" + p.Metadata.UID
 			n := env.restarts.delta(key, now, podRestarts(p), p.Metadata.CreationTimestamp, window)
-			if float64(n) >= r.Threshold {
-				return fmt.Sprintf("%d restarts in %s", n, ago(window))
-			}
-			return ""
-		}
-	case "pod_pending":
-		check = func(p *Pod) string {
-			if p.Status.Phase != "Pending" || p.Metadata.DeletionTimestamp != nil {
-				return ""
-			}
-			for _, c := range p.Status.Conditions {
-				if c.Type == "PodScheduled" && c.Status == "False" {
-					return "not scheduled: " + short(firstNonEmpty(c.Message, c.Reason), 90)
-				}
-			}
-			return "Pending: " + podStatus(p)
-		}
-	case "pod_not_ready":
-		check = func(p *Pod) string {
-			if p.Status.Phase != "Running" || p.Metadata.DeletionTimestamp != nil {
-				return ""
-			}
-			if rd, tot := podReady(p); rd < tot {
-				return fmt.Sprintf("ready %d/%d", rd, tot)
-			}
-			return ""
-		}
-	case "pod_failed":
-		check = func(p *Pod) string {
-			if p.Status.Phase == "Failed" {
-				return short(firstNonEmpty(p.Status.Reason, "Failed")+": "+p.Status.Message, 100)
-			}
-			return ""
+			return strings.Join(podProblems(p, now, window, stuck, n, r.Limit), "; ")
 		}
 	case "pod_cpu", "pod_mem":
 		cpu := r.Condition == "pod_cpu"

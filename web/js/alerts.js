@@ -4,7 +4,7 @@
    numbers and email addresses. Rules are checked on the server every 15 s. */
 
 const AL_SEV = { critical: ['Critical', 'critical'], warning: ['Warning', 'warning'], info: ['Info', 'good'] };
-const AL_VARS = ['status', 'severity', 'rule', 'summary', 'description', 'cluster', 'namespace', 'object', 'count', 'list', 'condition', 'time', 'since'];
+const AL_VARS = ['cluster', 'namespace', 'issue', 'status', 'severity', 'rule', 'summary', 'description', 'object', 'count', 'list', 'condition', 'time', 'since'];
 const AL_SMS_VARS = ['to', 'to_plain', 'message', 'sender', 'username', 'password', 'service_id', 'fa', 'present_id', 'link_id', 'correlator', 'wsse_digest', 'wsse_nonce', 'wsse_created'];
 const AL_REPEAT = [[0, 'Off'], [15, 'Every 15 min'], [30, 'Every 30 min'], [60, 'Every hour'], [120, 'Every 2 hours'], [240, 'Every 4 hours'], [720, 'Every 12 hours'], [1440, 'Every day']];
 const alSev = s => { const [l, c] = AL_SEV[s] || [s, '']; return `<span class="st ${c}">${esc(l)}</span>`; };
@@ -108,8 +108,11 @@ async function viewAlerts(route) {
   function condText(r) {
     const c = cond(r.condition);
     let s = c.label;
-    if (c.threshold) s += ` ≥ ${r.threshold}${c.threshold.unit === '%' ? '%' : ' ' + c.threshold.unit}`;
-    if (c.window) s += ` · ${r.window} min`;
+    if (c.limit) s += ` · stuck > ${r.threshold} min · ${r.limit}+ restarts in ${r.window} min`;
+    else {
+      if (c.threshold) s += ` ≥ ${r.threshold}${c.threshold.unit === '%' ? '%' : ' ' + c.threshold.unit}`;
+      if (c.window) s += ` · ${r.window} min`;
+    }
     if (r.for) s += ` · for ${alDur(r.for)}`;
     return s;
   }
@@ -302,7 +305,8 @@ async function viewAlerts(route) {
     const isNew = !rule || !rule.id;
     const R = Object.assign({ name: '', enabled: true, severity: 'warning', description: '', cluster: ctx || (S.clusters[0] || {}).name || '', namespaces: [], kind: '', workload: '', labels: '',
       condition: 'pod_error', threshold: 0, window: 0, match: '', for: 0, sms: [], email: [], notifyResolved: true, repeat: 0, quietFrom: '', quietTo: '',
-      smsText: D.defaults.smsText, emailSubject: D.defaults.emailSubject, emailBody: D.defaults.emailBody }, rule || {});
+      smsText: '', emailSubject: D.defaults.emailSubject, emailBody: D.defaults.emailBody, limit: 0 }, rule || {});
+    if (!R.smsText) R.smsText = D.defaults.sms[R.condition] || '';
     ['namespaces', 'sms', 'email'].forEach(k => { if (!Array.isArray(R[k])) R[k] = []; });
     if (isNew && !rule) R.for = cond(R.condition).defFor || 0;
     editing = R;
@@ -327,6 +331,7 @@ async function viewAlerts(route) {
         <div class="al-full muted" id="rHelp"></div>
         <label class="ct-f" id="rThW"><span id="rThL"></span><input type="number" id="rTh" step="any" ${dis}></label>
         <label class="ct-f" id="rWinW"><span id="rWinL"></span><input type="number" id="rWin" step="any" ${dis}></label>
+        <label class="ct-f" id="rLimW"><span id="rLimL"></span><input type="number" id="rLim" step="1" ${dis}></label>
         <label class="ct-f al-full" id="rMatchW"><span id="rMatchL"></span><input type="text" id="rMatch" value="${esc(R.match)}" spellcheck="false" ${dis}></label>
         <label class="ct-f"><span>For <small class="muted">how long it must last before it fires</small></span><span class="al-inl"><input type="number" id="rFor" min="0" step="1" style="width:110px" ${dis}><select id="rForU" ${dis}><option value="1">seconds</option><option value="60">minutes</option><option value="3600">hours</option></select></span></label>
       </div></section>
@@ -362,7 +367,9 @@ async function viewAlerts(route) {
       ${ro ? '' : `<section class="card" id="rOut"><h3>6 · Check and preview</h3><p class="muted al-p">“Check now” shows what this rule matches right now and the messages it would send. “Send test” sends them now, marked [TEST].</p><div id="rOutBody"></div></section>`}
       </div>`;
 
-    const defs = { rSmsT: D.defaults.smsText, rSubj: D.defaults.emailSubject, rBody: D.defaults.emailBody };
+    const defs = { rSmsT: () => D.defaults.sms[$('#rCond').value] || '', rSubj: () => D.defaults.emailSubject, rBody: () => D.defaults.emailBody };
+    // texts KubeLamp filled in (this or an earlier version): replaced when the condition changes; the user's own are kept
+    const isAuto = v => !v.trim() || Object.values(D.defaults.sms).includes(v) || (D.defaults.old || []).includes(v);
     const unit = R.for && R.for % 3600 === 0 ? 3600 : R.for && R.for % 60 === 0 ? 60 : 1;
     $('#rFor').value = R.for / unit; $('#rForU').value = String(unit);
     let lastField = $('#rSmsT');
@@ -374,7 +381,7 @@ async function viewAlerts(route) {
       el.focus(); el.selectionStart = el.selectionEnd = s + v.length;
       smsCount();
     }));
-    $$('[data-reset]').forEach(b => b.addEventListener('click', () => { $('#' + b.dataset.reset).value = defs[b.dataset.reset]; smsCount(); }));
+    $$('[data-reset]').forEach(b => b.addEventListener('click', () => { $('#' + b.dataset.reset).value = defs[b.dataset.reset](); smsCount(); }));
     const smsCount = () => { const n = $('#rSmsT').value.length; $('#rSmsN').textContent = `template ${n} characters; long messages go out as several SMS`; };
     $('#rSmsT').addEventListener('input', smsCount); smsCount();
     $$('#rSev button').forEach(b => b.addEventListener('click', () => { $$('#rSev button').forEach(x => x.classList.toggle('on', x === b)); }));
@@ -383,8 +390,15 @@ async function viewAlerts(route) {
     const syncCond = (changed) => {
       const c = cond($('#rCond').value);
       $('#rHelp').textContent = (c.help || '') + (c.metrics ? ' Needs metrics-server.' : '');
-      const th = c.threshold, wi = c.window;
-      $('#rThW').hidden = !th; $('#rWinW').hidden = !wi; $('#rMatchW').hidden = !c.match;
+      const th = c.threshold, wi = c.window, li = c.limit;
+      $('#rThW').hidden = !th; $('#rWinW').hidden = !wi; $('#rMatchW').hidden = !c.match; $('#rLimW').hidden = !li;
+      if (li) { $('#rLimL').textContent = li.label; $('#rLim').min = li.min; $('#rLim').max = li.max; if (changed || !R.limit) $('#rLim').value = li.def; else $('#rLim').value = R.limit; }
+      if (changed && !ro) { // the messages that fit this condition, unless the user wrote their own
+        if (isAuto($('#rSmsT').value)) $('#rSmsT').value = defs.rSmsT();
+        if (isAuto($('#rSubj').value)) $('#rSubj').value = defs.rSubj();
+        if (isAuto($('#rBody').value)) $('#rBody').value = defs.rBody();
+        smsCount();
+      }
       if (th) { $('#rThL').textContent = `${th.label}${th.unit ? ` (${th.unit})` : ''}`; $('#rTh').min = th.min; $('#rTh').max = th.max; if (changed || !R.threshold) $('#rTh').value = th.def; else $('#rTh').value = R.threshold; }
       if (wi) { $('#rWinL').textContent = `${wi.label} (${wi.unit})`; $('#rWin').min = wi.min; $('#rWin').max = wi.max; if (changed || !R.window) $('#rWin').value = wi.def; else $('#rWin').value = R.window; }
       if (c.match) $('#rMatchL').textContent = c.match;
@@ -412,13 +426,14 @@ async function viewAlerts(route) {
         $('#rNs').value = cur.join(', ');
       }));
     };
-    $('#rCluster').addEventListener('change', loadNs);
+    // namespaces belong to a cluster: picking another one starts the list again
+    $('#rCluster').addEventListener('change', () => { $('#rNs').value = ''; loadNs(); });
     loadNs();
 
     const read = () => {
       const lines = s => (s || '').split(/[\n,;]+/).map(x => x.trim()).filter(Boolean);
       return { ...R, name: $('#rName').value, severity: $('#rSev button.on')?.dataset.v || 'warning', enabled: $('#rOn').checked, cluster: $('#rCluster').value,
-        condition: $('#rCond').value, threshold: +$('#rTh').value || 0, window: +$('#rWin').value || 0, match: $('#rMatch').value,
+        condition: $('#rCond').value, threshold: +$('#rTh').value || 0, window: +$('#rWin').value || 0, limit: $('#rLimW').hidden ? 0 : +$('#rLim').value || 0, match: $('#rMatch').value,
         for: Math.round((+$('#rFor').value || 0) * +$('#rForU').value), namespaces: lines($('#rNs').value), kind: $('#rKindW').hidden ? '' : $('#rKind').value,
         workload: $('#rWl').value, labels: $('#rLbl').value, sms: lines($('#rSms')?.value), email: lines($('#rMail')?.value), repeat: +$('#rRep').value,
         notifyResolved: $('#rRes').checked, quietFrom: $('#rQF').value, quietTo: $('#rQT').value, description: $('#rDesc').value,
