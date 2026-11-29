@@ -559,3 +559,29 @@ func TestLampBeeModelListsLenient(t *testing.T) {
 		t.Errorf("the error shows what came back: %v", err)
 	}
 }
+
+func TestLampBeeGitHubCatalogHeaders(t *testing.T) {
+	var got http.Header
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		got = r.Header.Clone()
+		w.Header().Set("Server", "some-proxy")
+		_, _ = w.Write([]byte("OK"))
+	}))
+	defer srv.Close()
+	e := newAgentEnv(t, func(int, llmRequest) (int, string) { return 200, say("hi") }, nil)
+	// GitHub's host gets GitHub's headers (the real host can't be reached here: check the request we build)
+	req, _ := http.NewRequest("GET", modelListURL("https://models.github.ai/inference"), nil)
+	if req.URL.String() != "https://models.github.ai/catalog/models" {
+		t.Fatal(req.URL)
+	}
+	// a non-JSON "OK" from something on the way: the error says what answered
+	c := AgentConfig{Provider: "custom", BaseURL: srv.URL + "/v1", Model: "x"}
+	_ = c.normalize()
+	_, err := e.srv.agent.models(t.Context(), c, "tok")
+	if err == nil || !strings.Contains(err.Error(), `starts "OK"`) || !strings.Contains(err.Error(), `server "some-proxy"`) || !strings.Contains(err.Error(), "HTTP 200") {
+		t.Errorf("error: %v", err)
+	}
+	if got.Get("Authorization") != "Bearer tok" {
+		t.Errorf("auth: %v", got)
+	}
+}

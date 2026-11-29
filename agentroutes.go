@@ -364,6 +364,10 @@ func (a *Agent) models(ctx context.Context, c AgentConfig, key string) ([]agentM
 		return nil, err
 	}
 	req.Header.Set("Accept", "application/json")
+	if req.URL.Host == "models.github.ai" { // GitHub's API conventions
+		req.Header.Set("Accept", "application/vnd.github+json")
+		req.Header.Set("X-GitHub-Api-Version", "2022-11-28")
+	}
 	if key != "" {
 		req.Header.Set("Authorization", "Bearer "+key)
 	}
@@ -377,7 +381,9 @@ func (a *Agent) models(ctx context.Context, c AgentConfig, key string) ([]agentM
 		return nil, providerError(resp.StatusCode, short(string(b), 300))
 	}
 	ms, err := parseModelList(b)
-	if err != nil {
+	if err != nil { // say where the answer came from: the provider, or a proxy on the way
+		err = fmt.Errorf("%v [from %s: HTTP %d, content type %q, server %q]", err, modelListURL(c.BaseURL), resp.StatusCode,
+			resp.Header.Get("Content-Type"), resp.Header.Get("Server"))
 		log.Printf("lampbee: model list from %s: %v", modelListURL(c.BaseURL), err)
 	}
 	return ms, err
