@@ -52,11 +52,7 @@ func saveConsoleSettings(dir string, cs consoleSettings) error {
 		return err
 	}
 	b, _ := json.MarshalIndent(cs, "", "  ")
-	tmp := consoleSettingsPath(dir) + ".tmp"
-	if err := os.WriteFile(tmp, b, 0o600); err != nil {
-		return err
-	}
-	return os.Rename(tmp, consoleSettingsPath(dir))
+	return writeFileAtomic(consoleSettingsPath(dir), b, 0o600)
 }
 
 // parseAliasDef reads "name=value" (value may be quoted) from `alias name='kubectl get pods'`.

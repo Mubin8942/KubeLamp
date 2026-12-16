@@ -59,7 +59,8 @@ const (
 type User struct {
 	ID         string    `json:"id"`
 	Username   string    `json:"username"`
-	Role       string    `json:"role"` // admin | user
+	Role       string    `json:"role"`             // admin | user | operations
+	Scopes     []string  `json:"scopes,omitempty"` // operations only: view, and optionally edit
 	Hash       string    `json:"hash"`
 	MustChange bool      `json:"mustChange"`
 	Created    time.Time `json:"created"`
@@ -73,12 +74,14 @@ type UserView struct {
 	ID         string    `json:"id"`
 	Username   string    `json:"username"`
 	Role       string    `json:"role"`
+	Scopes     []string  `json:"scopes,omitempty"`
+	CanEdit    bool      `json:"canEdit"`
 	MustChange bool      `json:"mustChange"`
 	Created    time.Time `json:"created"`
 }
 
 func (u *User) view() UserView {
-	return UserView{ID: u.ID, Username: u.Username, Role: u.Role, MustChange: u.MustChange, Created: u.Created}
+	return UserView{ID: u.ID, Username: u.Username, Role: u.Role, Scopes: u.Scopes, CanEdit: u.CanEdit(), MustChange: u.MustChange, Created: u.Created}
 }
 
 type session struct {
@@ -93,15 +96,16 @@ type failure struct {
 }
 
 type UserStore struct {
-	dir       string
-	mu        sync.Mutex
-	users     []*User
-	sessions  map[string]*session // sha256(session id) → session
-	sessSaved time.Time           // last write of sessions.json
-	fails     map[string]*failure // login throttling, per username+client
-	regs      map[string]*Registry
-	inCluster *resolvedContext // given to admins only
-	bootPaths []string         // -kubeconfig: loaded for the admin when they have none
+	dir        string
+	mu         sync.Mutex
+	users      []*User
+	sessions   map[string]*session // sha256(session id) → session
+	sessSaved  time.Time           // last write of sessions.json
+	sessWarned bool                // the "cannot save sessions" warning was logged
+	fails      map[string]*failure // login throttling, per username+client
+	regs       map[string]*Registry
+	inCluster  *resolvedContext // given to admins only
+	bootPaths  []string         // -kubeconfig: loaded for the admin when they have none
 }
 
 // ---------------------------------------------------------------- passwords
@@ -290,11 +294,7 @@ func (s *UserStore) save() error {
 	if err != nil {
 		return err
 	}
-	tmp := s.file() + ".tmp"
-	if err := os.WriteFile(tmp, b, 0o600); err != nil {
-		return err
-	}
-	return os.Rename(tmp, s.file())
+	return writeFileAtomic(s.file(), b, 0o600)
 }
 
 func (s *UserStore) byID(id string) *User {
@@ -338,6 +338,9 @@ func (s *UserStore) Registry(u *User) *Registry {
 	}
 	st := loadSettings(s.UserDir(u))
 	paths := existingPaths(st.Kubeconfig)
+	if u.Operations() { // only the kubeconfig an admin gave them
+		paths = existingPaths([]string{s.managedPath(u.ID)})
+	}
 	if len(paths) == 0 && u.Admin() && len(s.bootPaths) > 0 {
 		paths = s.bootPaths
 	}
@@ -373,16 +376,19 @@ func (s *UserStore) saveSessions() {
 		out = append(out, savedSession{Key: k, User: ss.userID, Created: ss.created, LastSeen: ss.lastSeen})
 	}
 	b, _ := json.Marshal(map[string]any{"sessions": out})
-	tmp := s.sessFile() + ".tmp"
-	if err := os.WriteFile(tmp, b, 0o600); err != nil {
-		log.Printf("warning: cannot save sessions (users will be signed out on restart): %v", err)
+	s.sessSaved = time.Now() // a failed write is retried at most once a minute too
+	if err := writeFileAtomic(s.sessFile(), b, 0o600); err != nil {
+		if !s.sessWarned { // once, not on every request
+			log.Printf("warning: cannot save sessions in %s (users will be signed out on restart): %v. "+
+				"The folder must be writable by user id %d; see the README (Troubleshooting)", s.dir, err, os.Getuid())
+			s.sessWarned = true
+		}
 		return
 	}
-	if err := os.Rename(tmp, s.sessFile()); err != nil {
-		log.Printf("warning: cannot save sessions: %v", err)
-		return
+	if s.sessWarned {
+		log.Printf("sessions are saved again in %s", s.dir)
+		s.sessWarned = false
 	}
-	s.sessSaved = time.Now()
 }
 
 // loadSessions restores sessions after a restart, dropping expired ones and those of
@@ -741,22 +747,26 @@ func (s *Server) authRoutes(mux *http.ServeMux) {
 	}
 	mux.HandleFunc("GET /api/users", admin(func(w http.ResponseWriter, r *http.Request) {
 		us.mu.Lock()
-		out := []UserView{}
+		out := []AdminUserView{}
 		for _, u := range us.users {
-			out = append(out, u.view())
+			out = append(out, us.adminView(u))
 		}
 		us.mu.Unlock()
 		writeJSON(w, 200, out)
 	}))
 
-	// create: {username, password, role}; the user must change the password at first login
+	// create: {username, password, role, scopes?, kubeconfig?: {name, yaml}}; the user must
+	// change the password at first login. An operations user needs the kubeconfig an admin
+	// manages for them, and the scopes they may use it with.
 	mux.HandleFunc("POST /api/users", admin(func(w http.ResponseWriter, r *http.Request) {
 		var req struct {
-			Username string `json:"username"`
-			Password string `json:"password"`
-			Role     string `json:"role"`
+			Username   string     `json:"username"`
+			Password   string     `json:"password"`
+			Role       string     `json:"role"`
+			Scopes     []string   `json:"scopes"`
+			Kubeconfig *kcPayload `json:"kubeconfig"`
 		}
-		if json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096)).Decode(&req) != nil {
+		if json.NewDecoder(http.MaxBytesReader(w, r.Body, maxKubeconfigSize+8192)).Decode(&req) != nil {
 			writeErr(w, 400, errors.New("bad request"))
 			return
 		}
@@ -765,43 +775,71 @@ func (s *Server) authRoutes(mux *http.ServeMux) {
 			writeErr(w, 400, err)
 			return
 		}
-		if req.Role != "admin" {
-			req.Role = "user"
+		if req.Role != roleAdmin && req.Role != roleOperations {
+			req.Role = roleUser
 		}
 		if err := validPassword(req.Username, req.Password); err != nil {
 			writeErr(w, 400, err)
 			return
 		}
+		var kc []byte
+		var kcName string
+		if req.Role == roleOperations {
+			if req.Kubeconfig == nil || strings.TrimSpace(req.Kubeconfig.YAML) == "" {
+				writeErr(w, 400, errors.New("an Operations user needs a kubeconfig: upload or paste the one they will use"))
+				return
+			}
+			var err error
+			if kc, kcName, err = s.checkManagedKubeconfig(*req.Kubeconfig); err != nil {
+				writeErr(w, 400, err)
+				return
+			}
+		}
 		h := hashPassword(req.Password)
 		now := time.Now().UTC()
 		u := &User{ID: randToken(8), Username: req.Username, Role: req.Role, Hash: h, MustChange: true, Created: now, Updated: now}
+		if u.Operations() {
+			u.Scopes = normScopes(req.Scopes)
+		}
 		us.mu.Lock()
 		if us.byName(req.Username) != nil {
 			us.mu.Unlock()
 			writeErr(w, 409, errors.New("a user with that name already exists"))
 			return
 		}
+		if kc != nil {
+			if err := us.writeManaged(u.ID, kc, kcName, reqUser(r).Username); err != nil {
+				us.mu.Unlock()
+				writeErr(w, 500, err)
+				return
+			}
+		}
 		us.users = append(us.users, u)
 		err := us.save()
 		if err != nil {
 			us.users = us.users[:len(us.users)-1]
+			_ = os.RemoveAll(us.UserDir(u))
 		}
 		us.mu.Unlock()
 		if err != nil {
 			writeErr(w, 500, err)
 			return
 		}
-		log.Printf("user %q created user %q (%s)", reqUser(r).Username, u.Username, u.Role)
-		writeJSON(w, 200, u.view())
+		log.Printf("user %q created user %q (%s%s)", reqUser(r).Username, u.Username, u.Role, scopeNote(u))
+		writeJSON(w, 200, us.adminView(u))
 	}))
 
-	// update: {role?, password?}: a new password is temporary (must change at next login)
+	// update: {role?, scopes?, password?, kubeconfig?}: a new password is temporary (must
+	// change at next login). Role and scope changes apply at the user's next request; they
+	// stay signed in unless they stop or start being an admin.
 	mux.HandleFunc("PUT /api/users/{id}", admin(func(w http.ResponseWriter, r *http.Request) {
 		var req struct {
-			Role     string `json:"role"`
-			Password string `json:"password"`
+			Role       string     `json:"role"`
+			Scopes     *[]string  `json:"scopes"`
+			Password   string     `json:"password"`
+			Kubeconfig *kcPayload `json:"kubeconfig"`
 		}
-		if json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096)).Decode(&req) != nil {
+		if json.NewDecoder(http.MaxBytesReader(w, r.Body, maxKubeconfigSize+8192)).Decode(&req) != nil {
 			writeErr(w, 400, errors.New("bad request"))
 			return
 		}
@@ -824,36 +862,85 @@ func (s *Server) authRoutes(mux *http.ServeMux) {
 			}
 			h = hashPassword(req.Password)
 		}
+		if req.Role != "" && req.Role != roleAdmin && req.Role != roleUser && req.Role != roleOperations {
+			writeErr(w, 400, errors.New("role must be admin, user or operations"))
+			return
+		}
+		var kc []byte
+		var kcName string
+		if req.Kubeconfig != nil {
+			var err error
+			if kc, kcName, err = s.checkManagedKubeconfig(*req.Kubeconfig); err != nil {
+				writeErr(w, 400, err)
+				return
+			}
+		}
 		us.mu.Lock()
-		if req.Role != "" && req.Role != u.Role {
-			if req.Role != "admin" && req.Role != "user" {
+		role := u.Role
+		if req.Role != "" {
+			role = req.Role
+		}
+		if role == roleOperations && kc == nil && !fileExists(us.managedPath(u.ID)) {
+			us.mu.Unlock()
+			writeErr(w, 400, errors.New("an Operations user needs a kubeconfig: upload or paste the one they will use"))
+			return
+		}
+		if kc != nil && role != roleOperations {
+			us.mu.Unlock()
+			writeErr(w, 400, errors.New("only Operations users get a kubeconfig from an admin"))
+			return
+		}
+		wasAdmin, oldRole, oldScopes := u.Admin(), u.Role, strings.Join(u.Scopes, ",")
+		if role != u.Role && u.Admin() && us.admins() == 1 {
+			us.mu.Unlock()
+			writeErr(w, 400, errors.New("keep at least one admin"))
+			return
+		}
+		if kc != nil {
+			if err := us.writeManaged(u.ID, kc, kcName, reqUser(r).Username); err != nil {
 				us.mu.Unlock()
-				writeErr(w, 400, errors.New("role must be admin or user"))
+				writeErr(w, 500, err)
 				return
 			}
-			if u.Admin() && us.admins() == 1 {
-				us.mu.Unlock()
-				writeErr(w, 400, errors.New("keep at least one admin"))
-				return
-			}
-			u.Role = req.Role
-			us.dropRegistry(u.ID) // in-cluster access follows the role
+		}
+		u.Role = role
+		switch {
+		case role != roleOperations:
+			u.Scopes = nil
+		case req.Scopes != nil:
+			u.Scopes = normScopes(*req.Scopes)
+		case len(u.Scopes) == 0:
+			u.Scopes = normScopes(nil)
 		}
 		if h != "" {
 			u.Hash, u.MustChange = h, true
 		}
 		u.Updated = time.Now().UTC()
 		err := us.save()
+		if err == nil {
+			if oldRole == roleOperations && role != roleOperations {
+				us.removeManaged(u.ID) // the admin's kubeconfig doesn't stay with them
+			}
+			if role != oldRole || kc != nil {
+				us.dropRegistry(u.ID) // their clusters follow the role and the kubeconfig
+			}
+		}
+		changed := role != oldRole || strings.Join(u.Scopes, ",") != oldScopes || kc != nil
+		cp := *u
 		us.mu.Unlock()
 		if err != nil {
 			writeErr(w, 500, err)
 			return
 		}
-		if h != "" || req.Role != "" {
-			us.endSessions(u.ID, keepIfSelf(r, u))
+		if h != "" || wasAdmin != cp.Admin() {
+			us.endSessions(cp.ID, keepIfSelf(r, &cp))
 		}
-		log.Printf("user %q updated user %q", reqUser(r).Username, u.Username)
-		writeJSON(w, 200, u.view())
+		if changed {
+			log.Printf("user %q set the permissions of %q: %s%s", reqUser(r).Username, cp.Username, cp.Role, scopeNote(&cp))
+		} else {
+			log.Printf("user %q updated user %q", reqUser(r).Username, cp.Username)
+		}
+		writeJSON(w, 200, us.adminView(&cp))
 	}))
 
 	mux.HandleFunc("DELETE /api/users/{id}", admin(func(w http.ResponseWriter, r *http.Request) {
@@ -926,6 +1013,10 @@ func (s *Server) authenticate(w http.ResponseWriter, r *http.Request) (*http.Req
 	// a temporary password must be replaced before anything else
 	if u.MustChange && p != "/api/auth/me" && p != "/api/auth/password" {
 		writeJSON(w, 403, map[string]any{"error": "change your password first", "mustChange": true})
+		return r, false
+	}
+	if why := opsDenied(u, r); why != "" {
+		writeErr(w, 403, errors.New(why))
 		return r, false
 	}
 	return withUser(r, u, c.Value), true

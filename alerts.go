@@ -426,11 +426,7 @@ func (st *alertStore) save(name string, v any) error {
 	if err := os.MkdirAll(st.dir, 0o700); err != nil {
 		return err
 	}
-	tmp := st.path(name) + ".tmp"
-	if err := os.WriteFile(tmp, b, 0o600); err != nil {
-		return err
-	}
-	return os.Rename(tmp, st.path(name))
+	return writeFileAtomic(st.path(name), b, 0o600)
 }
 
 const historyKeep = 3000
@@ -471,10 +467,7 @@ func (st *alertStore) appendHistory(es []HistoryEntry) {
 			sb.Write(b)
 			sb.WriteByte('\n')
 		}
-		tmp := st.path("history.jsonl.tmp")
-		if os.WriteFile(tmp, []byte(sb.String()), 0o600) == nil {
-			_ = os.Rename(tmp, st.path("history.jsonl"))
-		}
+		_ = writeFileAtomic(st.path("history.jsonl"), []byte(sb.String()), 0o600)
 	}
 }
 

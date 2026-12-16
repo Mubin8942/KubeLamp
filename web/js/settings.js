@@ -34,11 +34,11 @@ function viewSettings() {
             <div style="display:flex;gap:8px;flex-wrap:wrap"><button class="btn primary">Primary</button><button class="btn">Default</button><button class="btn on">Selected</button><input type="search" placeholder="Focus me"></div></div></div>
       </section>
       <section class="card set-sec">
-        <div class="set-row"><div class="set-label"><h3>Account</h3><p>Signed in as <b>${esc(info.user?.username || '')}</b> (${info.admin ? 'admin' : 'user'}).</p></div>
+        <div class="set-row"><div class="set-label"><h3>Account</h3><p>Signed in as <b>${esc(info.user?.username || '')}</b> (${esc(info.user?.role || (info.admin ? 'admin' : 'user'))}${info.canEdit === false ? ', view only' : ''}).</p></div>
           <div style="display:flex;gap:8px;flex-wrap:wrap"><button class="btn" id="setPw">Change password</button><button class="btn ghost" id="setOut">Sign out</button></div></div>
       </section>
       ${info.admin ? `<section class="card set-sec">
-        <div class="set-row set-users"><div class="set-label"><h3>Users</h3><p>Everyone signs in with their own account and adds their own kubeconfigs; nobody sees another user's clusters. New users and reset passwords are temporary: they must be changed at first sign-in.</p>
+        <div class="set-row set-users"><div class="set-label"><h3>Users</h3><p>Users add their own kubeconfigs; nobody sees another user's clusters. Operations users work with a kubeconfig you upload for them, limited to the scopes you choose. New users and reset passwords are temporary: they must be changed at first sign-in.</p>
           <button class="btn primary" id="usersAdd" style="margin-top:12px">Add user</button></div>
           <div id="usersBox"><span class="muted">Loading…</span></div></div>
       </section>` : ''}

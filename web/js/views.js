@@ -16,6 +16,7 @@ function nsShort(list, max = 3) {
 }
 const FOUND_BY = { rancher: 'found automatically from your Rancher projects', namespaces: 'found automatically (namespaces where you may list pods)' };
 async function openAccess(ctx) {
+  if (S.info && S.info.managed) { toast('Your access is managed by an admin: ask them to change the kubeconfig or its namespaces.', 'err'); return; }
   const c = (await api('clusters')).find(x => x.name === ctx) || {};
   const dlg = document.createElement('dialog');
   const detected = c.accessMode === 'auto' && c.scope ? ` (detected: ${c.scope === 'namespaced' ? 'namespace-scoped' : 'cluster-wide'})` : '';
@@ -110,6 +111,7 @@ function certCard(c) {
 async function viewHome() {
   const kc = await api('kubeconfig');
   S.kc = kc;
+  if (kc.needsSetup && kc.managed) return viewManagedEmpty();
   if (kc.needsSetup) return viewConnect(kc);
   const render = async () => {
     await loadClusters(); renderNav({});
@@ -118,7 +120,7 @@ async function viewHome() {
       let body;
       if (c.status === 'loading') body = `<div class="muted">Connecting…</div>`;
       else if (c.status === 'error') body = `<div class="err"><b>${/forbidden|RBAC|nothing readable/i.test(c.error || '') ? 'No access.' : 'Unreachable.'}</b> ${esc(c.error)}</div>
-        ${/forbidden|RBAC|nothing readable/i.test(c.error || '') ? `<button class="btn" data-access="${esc(c.name)}">Set namespaces…</button>` : ''}${certLine(c)}`;
+        ${/forbidden|RBAC|nothing readable/i.test(c.error || '') && !kc.managed ? `<button class="btn" data-access="${esc(c.name)}">Set namespaces…</button>` : ''}${certLine(c)}`;
       else body = `<div class="kv">
           ${isNs(c) ? `<div><span>Namespaces</span><strong>${(c.scopeNamespaces || []).length}</strong></div>` : `<div><span>Nodes</span><strong>${c.nodesReady}/${c.nodesTotal}</strong></div>`}
           <div><span>Pods</span><strong>${fmtNum(c.pods.running)}</strong></div>
@@ -134,7 +136,7 @@ async function viewHome() {
         <div style="display:flex;gap:4px;flex-direction:column;align-items:flex-end">${c.version ? `<span class="tag">${esc(c.version)}</span>` : ''}${c.current ? '<span class="tag cur">current</span>' : ''}</div></div>
         ${body}</div>`;
     }).join('');
-    $('#cards').innerHTML = cards || `<div class="empty-state"><h2>No clusters yet</h2><p>The loaded kubeconfig has no contexts.</p><button class="btn primary" type="button" onclick="openKubeconfigs()">Add a kubeconfig</button></div>`;
+    $('#cards').innerHTML = cards || `<div class="empty-state"><h2>No clusters yet</h2><p>The loaded kubeconfig has no contexts.</p>${kc.managed ? '<p class="muted">Your kubeconfig is managed by an admin: ask them to check it.</p>' : '<button class="btn primary" type="button" onclick="openKubeconfigs()">Add a kubeconfig</button>'}</div>`;
     $$('.ccard', main).forEach(el => el.addEventListener('click', () => { location.hash = ctxPath(el.dataset.ctx) + '/overview'; }));
     $$('[data-access]', main).forEach(b => b.addEventListener('click', e => { e.stopPropagation(); openAccess(b.dataset.access); }));
     const ok = S.clusters.filter(c => c.status === 'ok' || c.status === 'partial').length;
@@ -142,10 +144,10 @@ async function viewHome() {
   };
   main.innerHTML = `
     <div class="page-head"><div><h1>All clusters</h1><div class="sub"><span id="kcStat"></span></div></div>
-      <div class="right"><button class="btn" id="kcManage">${KC_ICON.file}Kubeconfigs</button><button class="btn" id="refreshAll"><svg viewBox="0 0 24 24"><path d="M20 11a8 8 0 1 0-2.3 5.7M20 4v7h-7"/></svg>Refresh</button></div></div>
+      <div class="right">${kc.managed ? '' : `<button class="btn" id="kcManage">${KC_ICON.file}Kubeconfigs</button>`}<button class="btn" id="refreshAll"><svg viewBox="0 0 24 24"><path d="M20 11a8 8 0 1 0-2.3 5.7M20 4v7h-7"/></svg>Refresh</button></div></div>
     ${kc.error ? `<div class="banner err"><b>Kubeconfig problem.</b><span>${esc(kc.error)}</span></div>` : ''}
     <div class="grid g3" id="cards"></div>`;
-  $('#kcManage').onclick = () => openKubeconfigs();
+  if ($('#kcManage')) $('#kcManage').onclick = () => openKubeconfigs();
   $('#refreshAll').onclick = async () => { await fetch(apiURL('refresh'), { method: 'POST' }); setTimeout(render, 1500); };
   await live(5000, render);
 }
@@ -434,7 +436,7 @@ async function viewNode(route) {
     const pt = table('nodePods', podColumnsWithActions(ctx, false), d.pods, { href: p => ctxPath(ctx) + '/pod/' + enc(p.namespace) + '/' + enc(p.name) });
     main.innerHTML = `<div class="page-head"><div><div class="crumbs"><a href="${ctxPath(ctx)}/overview">${esc(shortName(ctx))}</a> / <a href="${ctxPath(ctx)}/nodes">Nodes</a></div>
       <h1><span class="kind">Node</span>${esc(n.name)}</h1><div class="sub">${stLabel(n.ready ? 'Ready' : 'NotReady', n.ready ? 'good' : 'critical')}${n.unschedulable ? '<span class="tag">cordoned</span>' : ''}<span>${esc(n.roles.join(', '))}</span><span>${esc(n.version)}</span><span>${esc(n.internalIP)}</span></div></div>
-      <div class="right">${ro() ? '' : `<button class="btn" id="aCordon">${ICON.pause}${n.unschedulable ? 'Uncordon' : 'Cordon'}</button>`}
+      <div class="right">${noEdit() ? '' : `<button class="btn" id="aCordon">${ICON.pause}${n.unschedulable ? 'Uncordon' : 'Cordon'}</button>`}
         <a class="btn" href="${objHref(ctx, '', 'nodes', '', n.name, 'yaml')}">${ICON.edit}YAML</a></div></div>
       <div class="tiles" style="grid-template-columns:repeat(4,minmax(0,1fr))">
         <div class="card tile"><div class="label">CPU used</div><div class="value">${fmtCPU(n.cpu.used)}<small>/ ${fmtCPU(n.cpu.alloc)} cores</small></div><div class="foot">requests ${fmtCPU(n.cpu.req)} · limits ${fmtCPU(n.cpu.lim)}</div>${meter(n.cpu.used, n.cpu.alloc, n.cpu.req)}</div>
@@ -499,7 +501,7 @@ async function viewWorkloads(route) {
       { key: 'created', label: 'Age', num: true, sort: w => -new Date(w.created), render: w => age(w.created) },
       { key: 'act', label: '', nosort: true, cls: 'act', render: w => `<a class="btn sm ghost" data-logs href="${ctxPath(ctx)}/logs?ns=${enc(w.namespace)}&kind=${enc(w.kind)}&name=${enc(w.name)}" title="Logs of all pods">${ICON.logs}Logs</a><button class="icon-btn" data-menu title="Actions">${ICON.more}</button>` },
     ], rows, { href: w => `${ctxPath(ctx)}/wl/${enc(w.kind)}/${enc(w.namespace)}/${enc(w.name)}`, sort: { key: 'name', dir: 'asc' },
-      select: ro() ? null : { key: w => w.kind + '/' + w.namespace + '/' + w.name, set: wsel, onChange: wbar } });
+      select: noEdit() ? null : { key: w => w.kind + '/' + w.namespace + '/' + w.name, set: wsel, onChange: wbar } });
     $('#wBox').innerHTML = t.html; t.bind($('#wBox'), render);
     wbar();
     $$('[data-logs]', $('#wBox')).forEach(a => a.addEventListener('click', e => e.stopPropagation()));
@@ -527,10 +529,10 @@ async function viewWorkload(route) {
     main.innerHTML = `<div class="page-head"><div><div class="crumbs"><a href="${ctxPath(ctx)}/overview">${esc(shortName(ctx))}</a> / <a href="${ctxPath(ctx)}/workloads?kind=${enc(kind)}">${esc(kind)}s</a> / ${esc(ns)}</div>
       <h1><span class="kind">${esc(kind)}</span>${esc(name)}</h1><div class="sub">${healthLabel(w.health)}${d.strategy ? `<span>${esc(d.strategy)}</span>` : ''}<span>age ${age(w.created)}</span></div></div>
       <div class="right"><a class="btn primary" href="${logsHref}">${ICON.logs}Logs of all ${w.pods} pods</a>
-        ${!ro() && kind !== 'DaemonSet' ? `<button class="btn" id="aScale">${ICON.scale}Scale</button>` : ''}
-        ${!ro() ? `<button class="btn" id="aRestart">${ICON.restart}Restart</button>` : ''}
+        ${!noEdit() && kind !== 'DaemonSet' ? `<button class="btn" id="aScale">${ICON.scale}Scale</button>` : ''}
+        ${!noEdit() ? `<button class="btn" id="aRestart">${ICON.restart}Restart</button>` : ''}
         ${!ro() ? `<button class="btn" id="aExecAll" title="Open a shell in every running pod, side by side, with broadcast input">${ICON.term}Shell in all pods</button>` : ''}
-        <a class="btn" href="${objHref(ctx, g, r, ns, name, 'yaml')}">${ICON.edit}YAML</a>
+        <a class="btn" href="${objHref(ctx, g, r, ns, name, 'yaml')}">${ICON.edit}${noEdit() ? 'View YAML' : 'YAML'}</a>
         <button class="btn ghost" id="aMore" title="More actions">${ICON.more}</button></div></div>
       <div class="tiles" style="grid-template-columns:repeat(4,minmax(0,1fr))">
         <div class="card tile"><div class="label">Replicas ready</div><div class="value">${w.ready}<small>/ ${w.desired}</small></div><div class="foot">updated ${w.updated} · available ${w.available}</div></div>
@@ -619,7 +621,7 @@ async function viewPods(route) {
       if (await bulkDelete(items, 'pod')) { psel.clear(); await render(); }
     } });
     const t = table('pods', cols, rows, { href: p => ctxPath(ctx) + '/pod/' + enc(p.namespace) + '/' + enc(p.name), limit: 1000,
-      select: ro() ? null : { key: p => p.namespace + '/' + p.name, set: psel, onChange: pbar } });
+      select: noEdit() ? null : { key: p => p.namespace + '/' + p.name, set: psel, onChange: pbar } });
     $('#pBox').innerHTML = t.html; t.bind($('#pBox'), render);
     pbar();
     bindPodActions($('#pBox'), t.rows, ctx, render);

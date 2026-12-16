@@ -19,12 +19,14 @@ function richHref(ctx, kind, ns, name) {
   return null;
 }
 const ro = () => !!(S.info && S.info.readOnly);
+// no edits: read-only mode, or an Operations user with the View scope only (exec, logs and the tools still work)
+const noEdit = () => ro() || !!(S.info && S.info.canEdit === false);
 function findRes(ctx, group, resource) {
   return (S.disc[ctx]?.resources || []).find(r => r.group === group && r.resource === resource);
 }
 const plural = r => r ? (r.kind.endsWith('y') ? r.kind.slice(0, -1) + 'ies' : r.kind.endsWith('s') ? r.kind + 'es' : r.kind + 's') : '';
 const ICON_PLAY = '<svg viewBox="0 0 24 24"><path d="M7 4.5v15l12-7.5z"/></svg>';
-const can = (r, verb) => !ro() && (!r || (r.verbs || []).includes(verb));
+const can = (r, verb) => !noEdit() && (!r || (r.verbs || []).includes(verb));
 
 // ------------------------------------------------------------------ actions
 const A = {
@@ -115,13 +117,13 @@ function objectMenu(anchor, o, after) {
   }
   if (['Deployment', 'StatefulSet', 'DaemonSet'].includes(kind)) {
     items.push({ label: 'Logs of all pods', icon: ICON.logs, run: () => A.logs(ctx, ns, kind, name) });
-    if (!ro() && kind !== 'DaemonSet') items.push({ label: 'Scale…', icon: ICON.scale, run: async () => { if (await A.scale(ctx, group, resource, ns, name, o.replicas)) after && after(); } });
-    if (!ro()) items.push({ label: 'Restart', icon: ICON.restart, run: async () => { if (await A.restart(ctx, group, resource, ns, name, kind)) after && after(); } });
+    if (!noEdit() && kind !== 'DaemonSet') items.push({ label: 'Scale…', icon: ICON.scale, run: async () => { if (await A.scale(ctx, group, resource, ns, name, o.replicas)) after && after(); } });
+    if (!noEdit()) items.push({ label: 'Restart', icon: ICON.restart, run: async () => { if (await A.restart(ctx, group, resource, ns, name, kind)) after && after(); } });
   }
-  if (kind === 'CronJob' && !ro() && can(findRes(ctx, 'batch', 'jobs'), 'create')) {
+  if (kind === 'CronJob' && !noEdit() && can(findRes(ctx, 'batch', 'jobs'), 'create')) {
     items.push({ label: 'Run now', icon: ICON_PLAY, run: async () => { const job = await A.trigger(ctx, ns, name); if (job) location.hash = objHref(ctx, 'batch', 'jobs', ns, job); } });
   }
-  if (kind === 'Node' && !ro()) {
+  if (kind === 'Node' && !noEdit()) {
     items.push({ label: o.cordoned ? 'Uncordon' : 'Cordon', icon: ICON.pause, run: async () => { if (await A.cordon(ctx, name, !o.cordoned)) after && after(); } });
   }
   items.push({ label: can(res, 'update') ? 'Edit YAML' : 'View YAML', icon: ICON.edit, run: () => A.yaml(ctx, group, resource, ns, name) });
@@ -336,7 +338,7 @@ async function viewObject(route) {
   if (rich) actions.push(`<a class="btn" href="${rich}">${ICON.eye}Dashboard</a>`);
   if (kind === 'Pod' && !ro()) actions.push(`<button class="btn" data-act="exec">${ICON.term}Exec</button>`);
   if (['Deployment', 'StatefulSet', 'DaemonSet'].includes(kind)) actions.push(`<button class="btn" data-act="logs">${ICON.logs}Logs</button>`);
-  if (kind === 'CronJob' && !ro() && can(findRes(ctx, 'batch', 'jobs'), 'create')) actions.push(`<button class="btn primary" data-act="trigger">${ICON_PLAY}Run now</button>`);
+  if (kind === 'CronJob' && !noEdit() && can(findRes(ctx, 'batch', 'jobs'), 'create')) actions.push(`<button class="btn primary" data-act="trigger">${ICON_PLAY}Run now</button>`);
   actions.push(`<button class="btn" data-act="yaml">${ICON.edit}${editable ? 'Edit YAML' : 'YAML'}</button>`);
   if (can(res, 'delete')) actions.push(`<button class="btn danger" data-act="delete">${ICON.del}Delete</button>`);
   actions.push(`<button class="btn ghost" data-act="more" title="More actions">${ICON.more}</button>`);
@@ -444,7 +446,7 @@ function renderOverview(o, kind, ctx) {
 
 function renderYaml(yaml, editable, ref) {
   $('#tabBody').innerHTML = `<div class="edbar">
-      ${editable ? `<button class="btn primary" id="yApply">Apply changes</button><button class="btn" id="yReset">Reset</button>` : `<span class="muted">${ro() ? 'Read-only mode — editing is disabled.' : "Your user can't update this resource."}</span>`}
+      ${editable ? `<button class="btn primary" id="yApply">Apply changes</button><button class="btn" id="yReset">Reset</button>` : `<span class="muted">${ro() ? 'Read-only mode — editing is disabled.' : noEdit() ? 'Your account has the View scope: editing is turned off.' : "Your user can't update this resource."}</span>`}
       <span class="grow"></span><span class="muted" id="yState"></span>
       <button class="btn ghost" id="yCopy">${ICON.copy}Copy</button></div>
     <textarea id="yText" ${editable ? '' : 'readonly'}></textarea>`;

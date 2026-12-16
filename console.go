@@ -784,6 +784,8 @@ func (c *console) helpText() string {
 		"  This is not a shell: ; && $() and > are passed to kubectl as plain words.\x1b[0m\r\n")
 	if c.s.readOnly {
 		b.WriteString("\x1b[33m  KubeLamp is read-only: only get, describe, logs, top, events … run.\x1b[0m\r\n")
+	} else if !c.s.liveCanEdit(c.r) {
+		b.WriteString("\x1b[33m  Your account has the View scope: only get, describe, logs, top, events … run.\x1b[0m\r\n")
 	}
 	return b.String()
 }
@@ -811,7 +813,10 @@ func (c *console) exec(line string) {
 	c.mu.Unlock()
 	args, grep, builtin, err := parseConsole(expanded)
 	if err == nil && builtin == "" {
-		err = checkKubectlArgs(args, c.s.readOnly)
+		err = checkKubectlArgs(args, !c.s.liveCanEdit(c.r))
+		if err == nil && c.s.liveOperations(c.r) {
+			err = checkManagedArgs(args)
+		}
 	}
 	switch {
 	case err != nil:

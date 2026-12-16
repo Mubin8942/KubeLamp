@@ -99,11 +99,7 @@ func (s *NodeIPStore) saveLocked() error {
 	if err := os.MkdirAll(filepath.Dir(s.file), 0o700); err != nil {
 		return err
 	}
-	tmp := s.file + ".tmp"
-	if err := os.WriteFile(tmp, b, 0o600); err != nil {
-		return err
-	}
-	return os.Rename(tmp, s.file)
+	return writeFileAtomic(s.file, b, 0o600)
 }
 
 // set stores (or, with ip "", removes) many entries at once.

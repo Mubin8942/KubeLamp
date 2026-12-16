@@ -58,7 +58,7 @@ func (s *Server) agentRoutes(mux *http.ServeMux) {
 		}
 		c := a.config()
 		_, _, err := a.ready()
-		writeJSON(w, 200, map[string]any{"enabled": c.Enabled && err == nil, "model": c.Model, "allowChanges": c.AllowChanges && !s.readOnly,
+		writeJSON(w, 200, map[string]any{"enabled": c.Enabled && err == nil, "model": c.Model, "allowChanges": c.AllowChanges && s.canEdit(r),
 			"canConfigure": s.isAdmin(r), "problem": errText(err, c.Enabled)})
 	})
 
@@ -230,6 +230,9 @@ func (s *Server) agentRoutes(mux *http.ServeMux) {
 		}
 		emit := stream(w)
 		emit(agentEvent{T: "conv", Conv: conv.ID})
+		if !s.canEdit(r) {
+			cfg.AllowChanges = false // a view-only user: LampBee only looks things up
+		}
 		t := &agentTurn{a: a, reg: s.R(r), user: who(r), cfg: cfg, key: key, conv: conv, emit: emit}
 		t.page.Cluster, t.page.Namespace = req.Cluster, req.Namespace
 		if t.reg.Get(t.page.Cluster) == nil {
@@ -287,7 +290,7 @@ func (s *Server) agentRoutes(mux *http.ServeMux) {
 			emit(agentEvent{T: "done"})
 			return
 		}
-		if !cfg.AllowChanges || s.readOnly {
+		if !cfg.AllowChanges || !s.canEdit(r) {
 			emit(agentEvent{T: "result", Text: "Changes through LampBee are turned off; nothing was changed."})
 			emit(agentEvent{T: "done"})
 			return

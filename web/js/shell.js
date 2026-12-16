@@ -355,7 +355,11 @@ function live(ms, fn) {
   await Auth.ready(); // sign in (and replace a temporary password) before anything loads
   try {
     S.info = await api('info');
-    $('#roBadge').hidden = !S.info.readOnly;
+    $('#roBadge').hidden = !S.info.readOnly && S.info.canEdit !== false;
+    if (!S.info.readOnly && S.info.canEdit === false) {
+      $('#roBadge').textContent = 'View only';
+      $('#roBadge').title = 'Your account has the View scope: logs, exec and the tools work; editing, scaling, restarting and deleting are turned off';
+    }
     $('#termNew').title = S.info.shell ? 'New session: kubectl console or server shell' : 'New kubectl console';
     $('#stopBtn').hidden = !S.info.admin;
     const u = S.info.user;

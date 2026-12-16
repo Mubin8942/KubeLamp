@@ -212,11 +212,7 @@ func (a *Agent) config() AgentConfig {
 
 func (a *Agent) save(c AgentConfig) error {
 	b, _ := json.MarshalIndent(c, "", "  ")
-	tmp := a.file + ".tmp"
-	if err := os.WriteFile(tmp, b, 0o600); err != nil {
-		return err
-	}
-	if err := os.Rename(tmp, a.file); err != nil {
+	if err := writeFileAtomic(a.file, b, 0o600); err != nil {
 		return err
 	}
 	a.mu.Lock()

@@ -89,9 +89,13 @@ func (s *Server) routes() http.Handler {
 		for _, c := range s.R(r).All() {
 			ctxs = append(ctxs, c.Info)
 		}
+		srcs, managed := s.kubeconfigSources(r), s.isOperations(r)
+		if managed {
+			srcs, paths = redactManagedSources(srcs), []string{}
+		}
 		writeJSON(w, 200, map[string]any{"paths": paths, "error": loadErr, "contexts": ctxs,
-			"sources": s.kubeconfigSources(r), "inCluster": reg.inCluster != nil,
-			"needsSetup": len(paths) == 0 && reg.inCluster == nil, "local": s.localOnly, "admin": s.isAdmin(r), "version": version})
+			"sources": srcs, "inCluster": reg.inCluster != nil, "managed": managed,
+			"needsSetup": len(srcs) == 0 && reg.inCluster == nil, "local": s.localOnly, "admin": s.isAdmin(r), "version": version})
 	})
 
 	mux.HandleFunc("PUT /api/kubeconfig", func(w http.ResponseWriter, r *http.Request) {
@@ -478,7 +482,8 @@ func (s *Server) routes() http.Handler {
 
 	mux.HandleFunc("GET /api/info", func(w http.ResponseWriter, r *http.Request) {
 		_, kerr := exec.LookPath("kubectl")
-		info := map[string]any{"version": version, "readOnly": s.readOnly, "shell": s.shellAllowed(r), "console": kerr == nil, "os": runtime.GOOS, "admin": s.isAdmin(r)}
+		info := map[string]any{"version": version, "readOnly": s.readOnly, "shell": s.shellAllowed(r), "console": kerr == nil, "os": runtime.GOOS, "admin": s.isAdmin(r),
+			"canEdit": s.canEdit(r), "managed": s.isOperations(r)}
 		if u := reqUser(r); u != nil {
 			info["user"] = u.view()
 		}

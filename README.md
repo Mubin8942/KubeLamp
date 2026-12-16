@@ -174,6 +174,12 @@ Choosing a namespace in the top namespace picker opens its overview.
 **Users and sign-in:**
 - **First start:** KubeLamp creates one admin, `admin` / `admin` by default, or `KUBELAMP_ADMIN_USER` / `KUBELAMP_ADMIN_PASSWORD`. The default password must be changed at the first sign-in. Once `users.json` exists, these variables are ignored.
 - **Adding users:** the admin adds users in *Settings → Users* with a temporary password. Each user must choose their own password at first sign-in, and again after an admin resets it. Admins can also change roles and delete users.
+- **Roles:** *User* adds their own kubeconfigs. *Operations* works with a kubeconfig the admin uploads for them; *Admin* also manages users and server settings.
+- **Operations users:** pick the role in *Add user*, then drop, choose or paste the kubeconfig and tick the scopes. The user never sees, downloads or replaces that kubeconfig: it is kept in `<data>/users/<id>/managed/`, their clusters page has no *Kubeconfigs* button, and `kubectl config view --raw` is refused in their console.
+  - **View** (always on): every page, pod logs, pod exec, *File transfer*, *File explorer*, the *Pod Connectivity Inspector* and a read-only kubectl console (get, describe, logs, top …). YAML is read-only; there is no Scale, Restart, Delete, Cordon, CronJob *Run now* or LampBee change. The server refuses those calls too, not only the buttons. The top bar shows *View only*.
+  - **Edit:** everything the kubeconfig itself allows.
+  - **Changing it later:** *Settings → Users → ⋯ → Update permissions* changes the role, the scopes or the kubeconfig at any time; *Replace kubeconfig* swaps only the file. The change applies on the user's next click, without signing them out; an open kubectl console follows it from the next command. Making an Operations user a regular User deletes the managed kubeconfig.
+  - Kubernetes still checks every call against the kubeconfig's own rights, so a View user who can exec into a pod can read what is inside it. Give Operations users a kubeconfig limited to what they need.
 - **Private clusters:** every user uploads their own kubeconfigs and sees only their own clusters. Kubeconfigs are stored in `<data>/users/<id>/`, readable only by the KubeLamp process. An uploaded or pasted kubeconfig can be edited in place (*Kubeconfigs → Edit*): the change is checked like an upload, then the clusters reload.
 - **YAML editor:** object YAML, the probe DaemonSet and kubeconfigs are edited with syntax colouring, line numbers, Tab / Shift+Tab to indent, Enter that keeps the indentation, and Ctrl+S to save; a YAML error marks its line.
 - **Admin-only:** managing users, loading kubeconfig files from the server's disk, the in-cluster connection, the local shell, and *Stop server*.
@@ -291,6 +297,8 @@ kubectl -n kubelamp port-forward svc/kubelamp 7080:80     # open http://localhos
 - **Ingress:** `deploy/kubernetes/ingress-traefik.yaml` is a Traefik example with TLS.
 - The service account token is re-read on every request, so Kubernetes token rotation needs no restart. Keep one replica: history and tool jobs are kept in memory.
 - You can mount a kubeconfig as well (`KUBELAMP_KUBECONFIG`) to see other clusters next to the one KubeLamp runs in.
+
+- **Data folder permissions:** `/data` must be writable by the user KubeLamp runs as (65532 in the image). The deployment sets `fsGroup: 65532`; on volumes that ignore `fsGroup` (NFS, some hostPath setups) chown the folder, for example with an initContainer running `chown -R 65532:65532 /data`. Otherwise KubeLamp logs `can't write to its data folder` at start, and users are signed out on every restart.
 
 ### Requirements in the cluster
 

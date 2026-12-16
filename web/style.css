@@ -1019,3 +1019,23 @@ html.glass .lb-panel { background: color-mix(in srgb, var(--panel) 92%, transpar
 .lb-ctx { padding: 0 12px 9px; font-size: 11.5px; color: var(--muted); } .lb-ctx span { opacity: .8; }
 .lbc { display: flex; flex-direction: column; gap: 14px; max-width: 900px; } .lbc section h3 { margin: 0 0 10px; font-size: 14px; } .lbc .ck { display: flex; margin: 4px 0; }
 @media (max-width: 640px) { .lb-panel { right: 8px; left: 8px; width: auto; } .lb-fab { right: 12px; } }
+
+/* ---------- Operations users: managed kubeconfig + scopes (Settings → Users) */
+.ops-box { border: 1px solid var(--line); border-radius: 12px; padding: 12px 14px; margin-top: 4px; display: grid; gap: 14px;
+  background: color-mix(in srgb, var(--accent) 4%, transparent); }
+.ops-sec { display: grid; gap: 6px; }
+.ops-h { font-weight: 600; font-size: 13px; display: flex; flex-wrap: wrap; gap: 4px 8px; align-items: baseline; }
+.ops-h small { font-weight: 400; }
+.ops-drop { padding: 16px; }
+.ops-drop.ok { border-color: var(--good, #16a34a); border-style: solid; }
+.ops-drop.over { border-color: var(--accent); background: color-mix(in srgb, var(--accent) 8%, transparent); }
+.ops-scopes { display: grid; gap: 8px; }
+.ops-scope { display: flex; gap: 10px; align-items: flex-start; border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; cursor: pointer; }
+.ops-scope.on { border-color: var(--accent); background: color-mix(in srgb, var(--accent) 8%, transparent); }
+.ops-scope small { display: block; color: var(--ink-2, var(--muted)); margin-top: 2px; line-height: 1.35; }
+.ops-scope input { margin-top: 3px; flex: none; }
+.ops-file { display: flex; gap: 10px; align-items: center; border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; }
+.ops-file > svg { width: 20px; height: 20px; flex: none; fill: none; stroke: currentColor; stroke-width: 1.6; }
+.ops-file-main { flex: 1; min-width: 0; display: grid; gap: 2px; }
+.ops-file-main .muted { overflow-wrap: anywhere; }
+.ops-note { margin: 4px 0 0; font-size: 12.5px; }

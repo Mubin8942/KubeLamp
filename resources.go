@@ -390,11 +390,11 @@ func (s *Server) resourceRoutes(mux *http.ServeMux) {
 		if res.Kind != "Event" {
 			evs = s.liveEvents(r.Context(), c, ref.NS, res.Kind, ref.Name)
 		}
-		writeJSON(w, 200, map[string]any{"resource": res, "yaml": y, "object": obj, "events": evs, "readOnly": s.readOnly})
+		writeJSON(w, 200, map[string]any{"resource": res, "yaml": y, "object": obj, "events": evs, "readOnly": s.readOnly, "canEdit": s.canEdit(r)})
 	})
 
 	mux.HandleFunc("PUT /api/object", func(w http.ResponseWriter, r *http.Request) {
-		if s.denyWrite(w) {
+		if s.denyEdit(w, r) {
 			return
 		}
 		var req struct {
@@ -444,7 +444,7 @@ func (s *Server) resourceRoutes(mux *http.ServeMux) {
 	})
 
 	mux.HandleFunc("DELETE /api/object", func(w http.ResponseWriter, r *http.Request) {
-		if s.denyWrite(w) {
+		if s.denyEdit(w, r) {
 			return
 		}
 		ref := refFromQuery(r.URL.Query())
@@ -469,7 +469,7 @@ func (s *Server) resourceRoutes(mux *http.ServeMux) {
 
 	// Quick actions: scale, rollout restart, cordon / uncordon, run a CronJob now.
 	mux.HandleFunc("POST /api/action", func(w http.ResponseWriter, r *http.Request) {
-		if s.denyWrite(w) {
+		if s.denyEdit(w, r) {
 			return
 		}
 		var req struct {
@@ -560,6 +560,19 @@ func applyAction(ctx context.Context, c *Cluster, res APIResource, ns, name, act
 func (s *Server) denyWrite(w http.ResponseWriter) bool {
 	if s.readOnly {
 		writeErr(w, 403, errors.New("KubeLamp is running in read-only mode (-read-only)"))
+		return true
+	}
+	return false
+}
+
+// denyEdit refuses changes to cluster objects: in read-only mode, and for users with
+// the View scope only (the gate in authenticate already stops them; this is the backstop).
+func (s *Server) denyEdit(w http.ResponseWriter, r *http.Request) bool {
+	if s.denyWrite(w) {
+		return true
+	}
+	if !s.canEdit(r) {
+		writeErr(w, 403, errors.New("your account has the View scope only"))
 		return true
 	}
 	return false

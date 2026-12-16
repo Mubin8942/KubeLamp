@@ -111,6 +111,7 @@ func main() {
 	if err != nil {
 		log.Fatalf("users: %v", err)
 	}
+	checkDataWritable(dataDir)
 	srv := &Server{reg: &Registry{}, users: users, nodeIPs: openNodeIPs(dataDir), dataDir: dataDir, localOnly: local, readOnly: *readOnly, allowShell: *allowShell,
 		ftMaxDown: int64(*maxDown) << 20, ftMaxUp: int64(*maxUp) << 20, ftRate: int64(*xferRate) << 20}
 	if ae, err := newAlertEngine(srv, dataDir); err != nil {

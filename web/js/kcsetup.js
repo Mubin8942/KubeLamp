@@ -87,6 +87,16 @@ function viewConnect(kc) {
   kcAddForm($('#kcAdd'), kc, () => setTimeout(() => navigate(), 600));
 }
 
+// an Operations user whose admin hasn't given them a kubeconfig (or it was removed)
+function viewManagedEmpty() {
+  renderNav({});
+  main.innerHTML = `<div class="kc-welcome">
+      <img src="logo.png" alt="" width="56" height="56">
+      <h1>No clusters yet</h1>
+      <p class="ink2">Your access is managed by an admin. Ask them to give your account a kubeconfig (Settings → Users → Update permissions).</p>
+    </div>`;
+}
+
 // Edit an uploaded kubeconfig in the YAML editor; saved only if it checks out and loads
 async function editKubeconfig(src) {
   let text;
